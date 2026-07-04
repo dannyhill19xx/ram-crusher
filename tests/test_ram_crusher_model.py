@@ -1,7 +1,8 @@
 import math
 import pytest
 from calc.ram_crusher_model import (ModelProfile, kv_cache_bytes,
-                                     bytes_per_step, tokens_per_second, StepBytes)
+                                     bytes_per_step, tokens_per_second, StepBytes,
+                                     Tier, place_in_tiers, GiB)
 
 
 def test_kv_cache_bytes_classic_attention():
@@ -73,3 +74,18 @@ def test_tokens_per_second_serial_vs_overlap():
                                     weight_bw=800e9, kv_bw=800e9, overlap=True)
     assert tps_overlap > tps_serial                            # overlap hides the smaller stream
     assert tps_serial > 0
+
+
+def test_place_in_tiers_picks_fastest_that_fits():
+    tiers = (Tier("vram", bandwidth=800e9, capacity=24 * GiB),
+             Tier("ram",  bandwidth=80e9,  capacity=64 * GiB),
+             Tier("nvme", bandwidth=6e9,   capacity=2000 * GiB))
+    assert place_in_tiers(10 * GiB, tiers).name == "vram"
+    assert place_in_tiers(40 * GiB, tiers).name == "ram"
+    assert place_in_tiers(500 * GiB, tiers).name == "nvme"
+
+
+def test_place_in_tiers_returns_slowest_when_nothing_fits():
+    tiers = (Tier("vram", 800e9, 24 * GiB), Tier("nvme", 6e9, 100 * GiB))
+    t = place_in_tiers(10_000 * GiB, tiers)
+    assert t.name == "nvme"   # spills to slowest; caller flags "does not fit"

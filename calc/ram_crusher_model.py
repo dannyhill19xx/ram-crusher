@@ -63,3 +63,19 @@ def tokens_per_second(m: ModelProfile, n_tokens: int, batch: int, sparsity: floa
     if t_step <= 0:
         return float("inf")
     return sb.tokens / t_step
+
+
+@dataclass(frozen=True)
+class Tier:
+    name: str
+    bandwidth: float   # bytes/sec
+    capacity: float    # bytes
+
+
+def place_in_tiers(size_bytes: float, tiers) -> Tier:
+    """Return the fastest tier (tiers ordered fast->slow) whose capacity holds
+    `size_bytes`; if none fit, return the slowest tier (caller should flag overflow)."""
+    for t in tiers:
+        if size_bytes <= t.capacity:
+            return t
+    return tiers[-1]
