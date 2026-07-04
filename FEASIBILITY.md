@@ -2,8 +2,8 @@
 
 **CPU-first long-context LLM inference on cheap hardware: is it real, and where is the opening?**
 
-- **Date:** 2026-07-05 · **Status:** complete (Soviet-lineage §4 pending final citation reconcile from workstream 02)
-- **Method:** A — quantitative bandwidth/memory model (`calc/`, 19 tests) + deep research (68 unique sources, 59 primary) with adversarial verification (42 CONFIRMED / 9 REVISED / 1 REFUTED).
+- **Date:** 2026-07-05 · **Status:** complete (5/5 research workstreams verified)
+- **Method:** A — quantitative bandwidth/memory model (`calc/`, 19 tests) + deep research (5 workstreams, 87 unique sources, 74 primary) with adversarial verification (57 CONFIRMED / 9 REVISED / 0 REFUTED).
 - **Reading order:** this report is the synthesis. Detail lives in [research/](research/) (5 workstream notes), the numbers in [calc/](calc/), the bibliography in [SOURCES.md](SOURCES.md), the fact-check in [research/VERIFICATION.md](research/VERIFICATION.md).
 
 ---
@@ -60,12 +60,12 @@ Single-stream decode is **memory-bandwidth-bound** — each token re-streams the
 
 **What the numbers say:**
 
-1. **Memoryless-state (SSM/RWKV) is flat across N.** Constant per-token traffic → context length is essentially *free*. SSM-3B stays interactive (**16.7 tok/s**) at **30M tokens on CPU-only**. This is the single most important result for "уйти в CPU без потери мощностей": the way to keep capability on CPU at long N is to **remove the growing KV cache**, not to page it.
+1. **Memoryless-state (SSM/RWKV) is flat across N.** Constant per-token traffic → context length is essentially *free*. SSM-3B stays interactive (**16.7 tok/s**) at **30M tokens on CPU-only**. This is the single most important result for "уйти в CPU без потери мощностей": the way to keep capability on CPU at long N is to **remove the growing KV cache**, not to page it — at the cost of a bounded exact-recall ceiling (see [§4](#4-the-soviet-theoretical-lineage--a-distinct-third-path)).
 2. **Dense/MoE fall off a cliff when KV spills to NVMe.** At 5M–30M tokens on consumer GPU or CPU, tok/s collapses to 0.002–0.04 — i.e. **batch-only** (tens of seconds per token). This is the quantitative form of the reality-check: *naive paging of a dense KV cache to SSD is unusable for interactive long context.*
 3. **CPU sweet spots exist at moderate N.** MoE-8×7B on CPU at 128K = **15.4 tok/s** (interactive — only active experts are streamed); unified memory keeps dense-70B interactive at 128K (**11.4**). Cheap ≠ hopeless — it depends on architecture and N.
 4. **Sparsity helps but does not rescue dense at huge N.** Cutting attended KV (e.g. 2%) lifts tok/s materially at 1–2M, but the resident KV still must be stored and, past a tier boundary, streamed — so sparse dense at 30M is still not interactive without *also* shrinking the resident footprint (offload + query-aware page selection).
 
-**Cross-check that builds confidence:** the deep-research note initially stated a 70B model's KV at 128K FP16 ≈ 80 GB; adversarial verification flagged it as 2× high (≈40 GB). Our model independently computes 2·80·8·128·131072·2 = **39 GiB** — matching the *corrected* figure, not the researcher's error. The model and the literature agree once the literature is fact-checked.
+**Cross-check that builds confidence:** our model computes a 70B GQA model's KV at 128K FP16 as 2·80·8·128·131072·2 = **39 GiB**, matching the fact-checked literature's ~40 GB. A common 2× over-estimate (~80 GB) circulates by conflating the 64 *query* heads with the 8 GQA *KV* heads — a trap adversarial verification caught in an earlier research draft and that our GQA-correct model avoids by construction.
 
 ![Dense-70B roofline](figures/dense70b_consumer_gpu.png)
 ![SSM roofline](figures/ssm3b_cpu_only.png)
@@ -86,23 +86,27 @@ Key honest facts (post-verification): **H2O ≈ 5× KV reduction** (not 20×); *
 
 ---
 
-## 4. The Soviet theoretical lineage — a distinct third path
+## 4. The Soviet theoretical lineage — a distinct third path (full detail + citations in [research/02](research/02-soviet-lineage.md))
 
-The Western mainstream attacks the problem head-on: ever-larger KV caches, paged across tiers. The tradition the project brief points to — "чёткие логические цепочки", "независимость от памяти", "непрерывные потоки", "промежуточные записи между сессиями" — is a *different* stance: **don't store history; compress it into a sufficient state.** This is not ornament; it is the theoretical backbone of Family 3, and it reframes both memory *and* hallucination at the root.
+The Western mainstream attacks the problem head-on: ever-larger KV caches, paged across tiers. The tradition the brief points to — "чёткие логические цепочки", "независимость от памяти", "непрерывные потоки", "промежуточные записи между сессиями" — is a *different* stance: **don't store history; compress it into a sufficient state.** This is the theoretical backbone of Family 3. Seven mappings, each rated for how rigorous the analogy actually is (not romanticised):
 
-| School / scientist | Idea | Modern mechanism | Rigor of the analogy |
-|---|---|---|---|
-| **R. L. Stratonovich** — optimal nonlinear filtering (Stratonovich–Kushner eq., 1959–60) | Compress an entire past stream into a compact *belief state*, updated recursively, without storing history | **State-space models** (Mamba/S4) & the Kalman-Bucy lineage: a fixed latent state as a sufficient statistic of the past | **Strong / rigorous** — SSMs *are* linear state-space filters; the "sufficient statistic" framing is exact |
-| **A. A. Markov (Jr.)** — normal algorithms (ordered rewriting, 1954); Markov property | Turing-complete rule chains ("logical chains"); future depends only on present state, not full history | Rule/state machines for control; the memoryless assumption underlying recurrent state | **Medium** — Markov property maps cleanly to O(1) state; "normal algorithms → LLM control" is more analogy than identity |
-| **A. N. Kolmogorov** — algorithmic complexity / MDL (1965) | The *minimal* description length of the context — how few bits truly carry the information | Context compression budgets; a principled target for "how much to keep" | **Medium–strong** — MDL is the right formal objective for compression; incomputable in practice, used as a guiding bound |
-| **V. A. Kotelnikov** — sampling theorem (1933, independent of Nyquist–Shannon) | How *little* one must retain to reconstruct a signal | The eviction/retention budget; "how few KV entries preserve the answer" | **Medium (by analogy)** — tokens aren't band-limited signals, but the "minimum retained samples" intuition is apt |
-| **A. A. Lyapunov / V. M. Glushkov** — logical schemes of programs; systems of algorithmic algebras | Formal algebra of control flow ("logical chains") | Formal specification of the hot-set / eviction / prefetch control plane | **Weak–medium** — genuinely relevant to *specifying* the memory-manager control logic, less to the ML core |
-| **D. A. Pospelov** — situational control, semantic networks (Soviet AI) | Represent situations *semantically*, not as raw streams; carry meaning across episodes | **Cross-session semantic memory** — exactly MemGPT/Letta's external tiered store ("промежуточные записи между сессиями") | **Strong (conceptually)** — MemGPT's semantic paging is the direct modern realization |
-| **L. S. Pontryagin / L. V. Kantorovich** — optimal control (maximum principle, 1962) / optimal resource allocation (LP, 1939) | Optimally decide, under constraints, *what to keep where* | The hot-set/eviction/prefetch policy posed as constrained optimization over a bandwidth budget | **Medium** — the policy genuinely *is* a constrained-optimization problem; these give the formal frame |
+| Soviet result | Modern mechanism | Rigor of the analogy |
+|---|---|---|
+| **Stratonovich** — optimal nonlinear filtering (1959–60); Kalman–Bucy (1961) | Sufficient-statistic latent state = **SSM** (S4/Mamba/Mamba-2) | **Strong** (structural identity), with an optimality caveat |
+| **Markov Sr.** — Markov property / chains (1906) | Bounded state screens off history (SSM/RNN) | **Strong** — it *is* the definition of an SSM state, and precisely what attention *violates* |
+| **Markov Jr.** — normal algorithms (1954) | Autoregressive rewriting of the token string | **Weak / rhetorical** — decoding is probabilistic sampling, not confluent ordered rewriting |
+| **Kolmogorov** complexity / MDL (1965) | Context/prompt-compression budget (LLMLingua) | **Moderate** — perplexity = code length is exact; complexity is uncomputable → proxy |
+| **Kotelnikov** sampling theorem (1933) | "How little to retain" | **Weak** for tokens (no bandlimit); **narrowly rigorous** only for the SSM's continuous-time discretisation |
+| **Lyapunov / Glushkov** — logical schemes / algorithmic algebras (1958/1978) | Formal control-flow of the memory manager / agent graphs | **Moderate–weak** — a structural fit any Turing-complete formalism has; no derivational lineage |
+| **Pospelov** — situational control / semiotic nets (1970s–80s) | Cross-session semantic memory (MemGPT, knowledge graphs) | **Moderate** — genealogical/conceptual, not mechanical |
+| **Pontryagin / Kantorovich** — maximum principle (1961) / LP (1939) | Hot-set KV eviction as constrained allocation (H2O, StreamingLLM) | **Moderate** — right problem class (Kantorovich's LP the better fit), but the methods don't use the theorems |
 
-**Synthesis thesis (validated, not asserted):** the memoryless-streaming path has *genuine* theoretical backing — Stratonovich→SSM and Pospelov→MemGPT are rigorous, not rhetorical. It attacks **both** pains at once: constant state kills the KV-capacity/bandwidth problem, and forcing the model through a *sufficient-statistic* bottleneck (rather than a diluted 30M-token window) is a structural answer to context rot. **The honest limit** ("Repeat After Me"): a fixed state provably cannot do exact long-range copy/retrieval as well as attention. So the theory does not promise a free lunch — it promises a *different* trade (bounded exact-recall in exchange for O(1) memory), which is precisely why **hybrids** (SSM state + a thin attention/retrieval channel) are the engineering sweet spot. The Soviet lineage is not nostalgia; it is the correct formal vocabulary for the one family that fits cheap CPU hardware.
+**Synthesis thesis — validated, and it corrects a tempting overclaim.** The memoryless-streaming path has genuine, rigorous backing for **one** of the two pains, not both — and bundling them is a *category error*:
 
-> *Citation status: this section is grounded in the canonical primary works (Stratonovich 1960; Kolmogorov 1965; Kotelnikov 1933; Markov 1954; Glushkov 1966; Pospelov 1986; Pontryagin et al. 1962; Kantorovich 1939) and the modern mechanisms already cited in [research/01](research/01-families.md) (Mamba, RWKV, MemGPT, "Repeat After Me"). A dedicated, independently fact-checked workstream note (`research/02-soviet-lineage.md`) is being regenerated after a mid-run failure and will replace this note's citations with verified source links.*
+- **Memory cost — strong backing (Stratonovich → SSM).** A bounded state reads a fixed number of bytes per token, *independent of N* — exactly the lever a bandwidth-starved CPU needs. If a task's relevant history compresses into a fixed-dimensional sufficient statistic, bounded state is not merely cheap but *sufficient*. **Caveat straight from the filtering theory:** finite-dimensional *optimal* filters exist only in special structural cases (linear-Gaussian, Beneš, Daum); in general the optimal filter is infinite-dimensional — the very theorem that predicts *when* a fixed SSM state can and cannot be a true sufficient statistic.
+- **Hallucination / context rot — weak-to-absent backing, partly backwards.** (1) Hallucination is provably *architecture-independent* and inevitable for any computable LLM — streaming changes the cost curve, not the truthfulness floor. (2) A lossy fixed state can make recall-type errors *worse* — SSMs are empirically weaker at exact COPY/retrieval than attention ("Repeat After Me"; documented Mamba COPY/CoT limits). (3) The demonstrated anti-hallucination lever is **grounding/retrieval (RAG, MemGPT)**, which *adds* an external memory tier — orthogonal to, and the opposite of, "streaming memorylessly."
+
+**Conclusion (this reshapes the product thesis).** The honest architecture is a **hybrid**: a bounded-state / evicting core for cheap long-horizon decode (Stratonovich / Markov / Kantorovich mappings) *wrapped in* a grounded external semantic memory for factuality (Kolmogorov / Pospelov mappings) — not one memoryless stream doing double duty. So the appealing "one mechanism solves memory **and** quality" hope resolves precisely as: **memoryless state solves memory; relevance-based retrieval/grounding solves quality; you need both.** (Attribution note, per the verified source: the Markov *property* is A. A. Markov **Sr.**; *normal algorithms* are his son A. A. Markov **Jr.** — do not fuse them.)
 
 ---
 

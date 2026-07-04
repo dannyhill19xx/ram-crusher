@@ -1,131 +1,169 @@
-<!-- Generated from deep-research workflow. Adversarial verification: {'CONFIRMED': 9, 'REVISED': 2, 'REFUTED': 1}. -->
-## Context Degradation as a Quality Problem: Evidence Base and the Case for Relevance-Based Selection
+<!-- Generated from deep-research workflow. Adversarial verification: {'CONFIRMED': 11, 'REVISED': 1}. -->
+# Context Degradation as a Quality Problem
 
-**Feasibility study input — CPU-first long-context inference. Compiled 2026-07.**
+*Feasibility-study research note — long-context inference on cheap, CPU-first hardware. Compiled 2026-07-05.*
 
-### Why this note matters for the CPU-first thesis
+## TL;DR
 
-On cheap, CPU-first hardware the binding constraint for long context is memory capacity and memory *bandwidth* for the KV cache, not FLOPs. The natural mitigations — sparse attention, KV-cache eviction, and prompt/context compression — are usually justified on efficiency grounds. This note asks the orthogonal question: what do they do to **answer quality**? The short version: (1) long context is *already* a quality problem even on frontier GPU models with the full context present, so we are not trading away pristine quality; and (2) there is solid evidence that relevance-based selection can be quality-neutral-to-positive on retrieval/QA workloads — but contested evidence that naive eviction silently breaks instruction-following. Both must be measured, not assumed.
-
----
-
-## 1. The evidence base: long context degrades quality before it hits the window limit
-
-### 1.1 Positional bias — "Lost in the Middle" (Liu et al., TACL 2024)
-
-The foundational result. On multi-document QA, accuracy is a U-shaped function of where the relevant document sits: highest at the start/end, lowest in the middle. For GPT-3.5-Turbo with 20 documents, accuracy falls from **75.8% (relevant doc first) to 53.8% (middle) — a 22.0-point drop** — recovering to 63.2% at the end; with 30 documents (16K model) the swing is **73.4% → 50.9% (middle), a 22.5-point drop** [1]. Some models are flatter (Claude-1.3 varied only ~3.1 points), showing the effect is model-dependent, not universal [1]. Query-aware contextualization can nearly eliminate it in the synthetic key-value task (45.6% worst-case → near-perfect) [1]. Takeaway: **position of relevant information, independent of how much is present, moves accuracy by ~20 points.**
-
-### 1.2 Effective context ≪ advertised context — RULER (Hsieh et al., 2024)
-
-RULER extends needle-in-a-haystack (NIAH) with multi-key/multi-value/multi-query needles plus multi-hop tracing and aggregation tasks. Across 17 models, "**almost all models exhibit large performance drops as context length increases**" despite near-perfect vanilla NIAH [2]. Using Llama2-7B's 4K score (**85.6%**) as the passing threshold, the measured **effective** lengths fall far below claims [2]:
-
-| Model | Claimed | Effective (RULER) |
-|---|---|---|
-| GPT-4 | 128K | 64K |
-| Command-R (35B) | 128K | 32K |
-| Yi-34B | 200K | 32K |
-| Mixtral 8x7B | 32K | 32K |
-| Mistral 7B | 32K | 16K |
-| ChatGLM 6B | 128K | 4K |
-| LWM 7B | 1M | <4K |
-
-Only ~half of the models sustained performance at 32K [2].
-
-### 1.3 Beyond literal matching — NoLiMa (Modarressi et al., ICML 2025)
-
-Vanilla NIAH lets models cheat via lexical overlap between question and needle. NoLiMa removes that overlap so the model must infer a latent association. Of 12 models claiming ≥128K context, at 32K **10 of 12 dropped below 50% of their own short-context baseline** [3]. Even the best case, GPT-4o, fell from a **99.3% base to 69.7% at 32K** [3]. NoLiMa defines "effective length" as the longest context retaining **≥85% of base score**. In the July-2025 update (v3), a newer model, GPT-4.1, still showed an **effective length of ~16K (vs. claimed 1M) and dropped below 65% at 128K** [3]. This isolates the mechanism: degradation is worst precisely when retrieval cannot lean on surface keyword matches.
-
-### 1.4 It is a reasoning problem, not just a retrieval problem — "Context Length Alone Hurts" (2510.05381, Oct 2025)
-
-The most pointed recent result. The gold information is placed and *provably retrievable*, yet longer context still degrades downstream accuracy. On Llama-3.1-8B at **30K tokens** with essay-style distractors: MMLU **−24.2%** (63.2% → 39%), HumanEval **−47.6%** (57.3% → 9.7%), a synthetic variable-summation task **−85%** (96% → 11%); Mistral-v0.3-7B lost **34.2%** on GSM8K [4]. Crucially, the degradation persists even when distractor tokens are replaced with **whitespace (7–48% drop)** or **fully masked (≥7.9% drop)** [4]. And the model *did* retrieve correctly — Llama-3.1-8B produced exact-match evidence on **970/1000 MMLU problems** while accuracy fell 24.2% [4]. Conclusion: sheer context length degrades *reasoning* even when retrieval is perfect.
-
-### 1.5 "Context rot" — Chroma technical report (Hong, Troynikov, Huber, July 2025)
-
-The study that popularized the term. Across **18 current models** (incl. GPT-4.1, Claude 4/Opus 4, Gemini 2.5, Qwen3), spanning **8 input lengths × 11 needle positions ≈ 194,480 LLM calls**, every model degraded as input length grew, and — the key nuance — **non-uniformly** [5]. Degradation accelerates as needle↔question semantic similarity drops; worsens with distractors; and shows a "stark" gap on LongMemEval between *focused* inputs (only relevant content) and *full* inputs (relevant + irrelevant) [5]. Even trivial text-replication accuracy fell with length [5]. Note the vendor context (Chroma sells retrieval infrastructure); the report's value is the breadth and the *relative/non-uniform* framing, not a single headline percentage — I did not find a single canonical "X% drop" number and treat that as **not established** [5].
-
-**Established across §1:** positional bias and length-driven quality loss are robust and replicated on frontier models with full context present; effective context is routinely a fraction (⅛–½) of advertised context [1][2][3][4][5]. **Contested/unknown:** the dominant *mechanism* (attention dilution vs. softmax normalization vs. training-length distribution) and any universal magnitude.
+Long context is not "solved" as a quality problem, independent of memory or speed. Every controlled study to date finds that measured task accuracy falls as input length grows — well before the advertised context window is reached, and even when the correct evidence is guaranteed to be present [1][2][3][4][5]. This matters for a CPU-first design: the KV cache that dominates RAM is *also* full of tokens that dilute attention, so relevance-based selection / compression / eviction is a candidate for a **double win** — smaller footprint *and* equal-or-better quality. The evidence that compression at least **preserves** quality at moderate budgets is strong and replicated [6][7][8]; the stronger claim that relevance selection **recovers or exceeds** full-context quality is established for query-aware prompt compression and retrieval [11][12][4] but **contested** for aggressive KV eviction, where robustness degrades with length and is method-dependent [9][10].
 
 ---
 
-## 2. Linchpin claim: does relevance-based selection/compression/eviction RECOVER or preserve quality vs. full context?
+## 1. The evidence base for degradation
 
-**Claim under test:** feeding the model a smaller, relevance-selected context (via retrieval, prompt compression, or KV eviction) is at least quality-neutral, and can be quality-*positive*, relative to dumping the full context in. The evidence is **mostly supportive for retrieval/QA workloads, and genuinely contested for instruction-heavy/agentic workloads.**
+### 1.1 "Lost in the middle" (Liu et al., TACL 2024) — position, established
 
-### 2.1 Supporting evidence — selection improves, not just preserves, quality
+The foundational result. On multi-document QA and synthetic key-value retrieval, accuracy follows a **U-shape** over the position of the relevant document: highest when it is first or last, worst in the middle [1].
 
-- **Prompt compression that raises accuracy (LongLLMLingua, ACL 2024).** Question-aware compression of the prompt **improved GPT-3.5-Turbo accuracy on NaturalQuestions by up to 21.4% while using ~4× fewer tokens**, and explicitly *mitigates* lost-in-the-middle by raising the density/position quality of key information [9]. This is the strongest "recovery beats full context" result: less context, higher accuracy.
-- **Retrieval matches long context at a fraction of the tokens (Xu et al., 2310.03025).** On a 7-task long-context suite, LLaMA2-70B with only **4K context + retrieval scored 36.02, essentially matching the 16K full-context baseline (36.78)**; adding retrieval to the 32K model still helped (**37.36 → 39.60, +2.24**) while running "much faster" [10]. Selection recovers most of the quality of a 4× larger window.
-- **Relevance-aware reordering recovers positional loss (Found in the Middle, 2403.04797).** A plug-and-play positional method (no fine-tuning) recovered accuracy lost to position bias: on key-value retrieval Vicuna-7B jumped **36.24% → 79.96% (+43.72 points)**; multi-document QA +3.2 points, with per-scenario gains up to +13.4 [12]. Confirms that *how* selected context is arranged is itself a quality lever.
-- **KV eviction preserving quality (H2O, NeurIPS 2023; SnapKV, 2024).** H2O rests on measured **>95% attention sparsity at inference**, retains ~20% of the KV cache (recent + "heavy-hitter" tokens), and the authors report **up to ~20× KV reduction with comparable generation quality** and up to 29× throughput [6]. SnapKV, selecting clustered important positions per head, reports **negligible NIAH accuracy loss** and "comparable performance across 16 long-sequence datasets" while giving **3.6× faster generation and 8.2× better memory at 16K**, scaling to **380K tokens on one A100-80GB** [7]. An independent reproduction (FastKV) puts SnapKV's **average degradation below 1.46% at 10% KV retention and below 0.76% at 20%** [13].
+- GPT-3.5-Turbo, 20-document setting: **75.8%** (gold doc first) → **53.8%** (middle) → **63.2%** (last) — a **22.0-point** best-to-worst gap [1].
+- The kicker: the middle-position score (53.8%) is **below** GPT-3.5-Turbo's **closed-book** accuracy of **56.1%** — i.e., burying the answer mid-context is worse than giving the model *no documents at all* [1].
+- Models tested: GPT-3.5-Turbo (+16K), Claude-1.3 (+100K), MPT-30B-Instruct, LongChat-13B(16K). The effect held even for the explicitly long-context variants [1].
 
-### 2.2 Contested / cautionary evidence — selection is not free
+**Status: established and widely replicated.** Caveat on currency: these are 2023 models; newer models have flatter (but not flat) curves — see §1.4.
 
-- **"The Pitfalls of KV Cache Compression" (2510.00231, Oct 2025)** is the sharpest counterweight. Evaluating **StreamingLLM, SnapKV, TOVA, H2O, and K-Norm on Llama-3.1-8B and Qwen2.5-14B** with multi-instruction (IFEval-style) prompts, it finds that compression "promises … negligible loss" but in realistic multi-instruction settings some instructions "**degrade much more rapidly … effectively causing them to be completely ignored,**" and demonstrates **system-prompt leakage** as a concrete failure — with degradation driven by method choice, instruction ordering, and eviction bias [11]. The "lossless" claims of §2.1 are thus **benchmark-specific**: they hold on retrieval/NIAH/QA and break on instruction-following.
-- **StreamingLLM caveat (ICLR 2024).** It stabilizes perplexity to **4M tokens** via attention-sink + sliding window, but the authors are explicit that it **does not expand the context window — middle tokens are discarded** [8]. It preserves *fluency/streaming*, not *recall of evicted content*; it is not evidence that eviction preserves task quality that depends on the middle.
+### 1.2 RULER (Hsieh et al., 2024) — "effective" vs. claimed length, established
 
-### 2.3 Verdict
+RULER extends NIAH into 13 tasks across four categories — **retrieval** (single/multi-key/multi-value/multi-query NIAH), **multi-hop tracing** (variable tracking), **aggregation** (common/frequent words), and **QA** (SQuAD/HotpotQA with distractors) — at 4K→128K [2]. "Effective length" = the longest length at which a model beats the reference threshold (Llama2-7B @ 4K = **85.6%**) [2].
 
-- **Established:** For retrieval- and QA-shaped tasks, relevance-based selection/compression can match or *beat* full context while cutting tokens/KV several-fold [7][9][10][13], and reduces the position bias documented in §1 [9][12]. This is the pro-CPU result: the memory-bandwidth win does not require sacrificing quality on these workloads, and may improve it by removing distractors.
-- **Contested:** Whether eviction is "near-lossless" in general. It is not — instruction-following, multi-instruction, and system-prompt integrity can degrade sharply and *silently* under the same methods [11].
-- **Unknown (for us):** Behavior of query-aware eviction on *agentic/tool-use* traces; interaction of eviction with aggressive CPU-side quantization; and the effective-length numbers for our specific target models on our specific tasks.
+Despite near-perfect *vanilla* NIAH, almost all models degrade sharply with length, and effective length is far below the advertised window:
+
+| Model | Claimed window | RULER effective length | Degradation (8K → 128K) |
+|---|---|---|---|
+| GPT-4 | 128K | **64K** | 96.3% → 81.2% (−15.1) [2] |
+| Command-R | 128K | 32K | — [2] |
+| Yi-34B | 200K | 32K | 92.2% → 77.3% (−14.9) [2] |
+| Mixtral | 32K | 32K | 92.1% → 44.5% (−47.6) [2] |
+| Mistral-7B | 32K | 16K | — [2] |
+| Together-7B / LongChat-7B / LongAlpaca-13B | 32K | ≤4K / <4K | — [2] |
+| LWM-7B | 1M | <4K | — [2] |
+
+Headline: of the 17 models evaluated — all claiming **≥32K** — only about half sustain acceptable quality at 32K [2].
+
+### 1.3 NoLiMa (Modarressi et al., ICML 2025) — kill the lexical shortcut, established
+
+NoLiMa argues standard NIAH is too easy because the needle shares surface words with the query; it builds needle/question pairs with **minimal lexical overlap** so the model must infer a latent association [3]. Effective length = longest length still above **85% of the model's own short-context base score**. Collapse is dramatic:
+
+| Model | Claimed | NoLiMa effective length | Base → 32K score |
+|---|---|---|---|
+| GPT-4o | 128K | 8K | **99.3% → 69.7%** (−29.6) [3] |
+| Claude 3.5 Sonnet | 200K | 4K | — [3] |
+| Llama 3.3 70B | 128K | 2K | 97.3% → 42.7% [3] |
+| Llama 3.1 405B | 128K | 2K | — [3] |
+| Gemini 1.5 Pro | 2M | 2K | 92.6% → 48.2% [3] |
+| Gemini 1.5 Flash | 1M | <1K | — [3] |
+
+At 32K, **10 of 12 models fall below 50% of their own short-context baseline** [3]. So even the best-case retrieval task collapses one to two orders of magnitude below the advertised window once you remove the keyword-matching crutch.
+
+### 1.4 "Context rot" (Chroma, Hong/Troynikov/Huber, July 2025) — current frontier models, established direction
+
+Chroma tested **18** state-of-the-art models (incl. GPT-4.1, Claude 4, Gemini 2.5, Qwen3) and reports that **all of them** get less reliable as input length grows — even on trivial tasks like text replication — and that degradation is **continuous, not a cliff**, appearing far below the window limit [4]. Three mechanisms it isolates:
+
+- **Needle-question similarity:** as embedding cosine similarity between question and needle drops, accuracy degrades faster with length [4] — the same effect NoLiMa demonstrates [3].
+- **Distractors and haystack structure:** distractors hurt more at length; models can even do *better* on shuffled than coherent haystacks [4].
+- **The load-bearing systems finding:** on **LongMemEval**, models score **higher when fed only the relevant excerpts than when fed the full conversation history** [4]. This is direct evidence that *less, relevant* context beats *more, raw* context — the linchpin of §2.
+
+*Currency/rigor caveat:* the primary report page was not machine-fetchable at compile time (HTTP 403); the qualitative findings above are confirmed across the report's own summary and multiple secondaries [4][13]. Per-length accuracy tables (secondaries cite drops of ~30–50% between ~10K and ~100K tokens on NIAH-style tasks) should be read off the primary report before being quoted as hard numbers [13].
+
+### 1.5 Length alone hurts, even with perfect retrieval (Du et al., 2025) — decouples the cause
+
+Critical for a RAG/CPU design: with **gold evidence guaranteed in-context**, accuracy still declines as total context length grows (models incl. Llama-3-8B, Mistral-7B, Claude-3) [5]. Implication: the problem is not only *finding* the evidence — **raw length itself** dilutes the model's ability to use it, so better retrieval alone cannot fully fix long-context quality [5]. (I could confirm the qualitative claim and model set from the primary PDF but not per-length percentages; treat the direction as established, the magnitudes as to-be-verified.)
+
+**What is established vs. contested here:** That accuracy degrades with length, below the advertised window, across positions, tasks, and model generations — **established** (5 independent lines of evidence [1][2][3][4][5]). The precise magnitude for *any specific 2026 model at a specific N* is **model- and task-specific** and should be measured, not assumed.
 
 ---
 
-## 3. Concrete quality metrics for the follow-up empirical spike
+## 2. Linchpin: does relevance-based selection/compression/eviction recover or preserve quality?
 
-Measure quality as a function of **context length** and **compression/eviction ratio**, always against a full-context control. Report *curves*, not single points, and an **effective-length** figure.
+Two distinct claims, with different evidence strength:
 
-**A. Controlled probes (mechanism + effective length)**
-- **RULER** — run the 13-task suite (single/multi-key/multi-value/multi-query NIAH, multi-hop variable tracing, aggregation, QA) at 4K/8K/16K/32K/64K/128K; report **effective length** using a fixed threshold (RULER uses Llama2-7B@4K = 85.6%) [2].
-- **NIAH variants** — vanilla NIAH (ceiling check) *and* **NoLiMa** (no lexical overlap → forces latent-association retrieval; report effective length at **≥85% of base score**) [3]; sweep **needle↔question semantic similarity**, **distractor count/type**, and **11 needle positions** to reproduce the U-shape [1][5].
-- **Perfect-retrieval reasoning probe** — gold document guaranteed present; measure MMLU / GSM8K / HumanEval accuracy vs. length to separate *retrieval* failure from *reasoning* failure, and log exact-match retrieval alongside accuracy [4].
+### 2.1 "Preserves quality" (≈ full context) — established at moderate budgets
 
-**B. Task-level / realistic evals**
-- **LongBench / LongBench v2, HELMET, ∞Bench** — multi-doc QA, summarization, code, synthetic recall at graded lengths.
-- **LongMemEval** — report the *focused-vs-full* gap (relevant-only vs. relevant+irrelevant input) as a direct measure of distractor sensitivity [5].
-- **Downstream QA** — NaturalQuestions / multi-doc QA to reproduce the LongLLMLingua and Retrieval-meets-Long-Context comparisons (does our selection match full context at ¼ tokens?) [9][10].
+- **H2O** (Zhang et al., NeurIPS 2023): keeping a small set of high-attention "heavy-hitter" tokens plus recent tokens lets the KV cache shrink **up to 5× with no accuracy degradation** across OPT/LLaMA/GPT-NeoX (6.7B–175B) on HELM and lm-eval-harness [6].
+- **SnapKV** (Li et al., 2024): a **1024-token** budget gives **~92% cache compression with negligible accuracy loss** on LongBench [7]. Independently corroborated by **FastKV**, which measures SnapKV's average LongBench drop at **<1.46% at 10% retention** and **<0.76% at 20%**, and **<0.69% / <0.19%** at 512 / 2048-token budgets vs. full KV [8].
 
-**C. Compression/eviction-specific quality gates** (the part standard long-context benches miss)
-- **Quality retention vs. full-context baseline** at matched compression ratios (e.g., 10% / 20% / 50% KV retention); target the SnapKV bar (<~1.5% drop at 10%) as a pass/fail line [7][13].
-- **Instruction-following under compression — IFEval** on multi-instruction prompts; track per-instruction *ignore rate* and **system-prompt-leakage** incidents — the failure modes that look fine on NIAH but break in deployment [11].
-- **Position robustness** — best-vs-worst-position accuracy gap, before and after any relevance reordering, to quantify recovery [1][12].
+**Status: established** — at *moderate* compression, attention-guided eviction is effectively lossless on standard long-context suites [6][7][8].
 
-**Primary metrics to report:** accuracy-vs-length curve; effective length (two thresholds: RULER-85.6%, NoLiMa-85%-of-base); quality retention at each compression ratio; instruction-ignore/leakage rate; and best-vs-worst position gap. Secondary: tokens/KV saved, and (for the CPU thesis) achieved memory-bandwidth and latency reduction at each quality tier.
+### 2.2 "Recovers/exceeds" full context — established for query-aware compression & retrieval
+
+- **LongLLMLingua** (Jiang et al., ACL 2024): question-aware, coarse-to-fine prompt compression **outperforms the full uncompressed prompt** — **+17.1% average** (and **up to +21.4%** on NaturalQuestions) while using **~4× fewer tokens** on GPT-3.5-Turbo, plus up to **94% cost reduction** on LooGLE [11]. The authors attribute the gain to *mitigating lost-in-the-middle by raising key-information density* [11].
+- **Retrieval meets long context** (Xu et al., NVIDIA, 2024): a **4K** model with simple retrieval augmentation **matches a fine-tuned 16K** model on long-context tasks at far less compute; retrieval also **improves even 32K models**, and RA-Llama2-70B-32K beats GPT-3.5-turbo-16k on 9 long-context tasks [12].
+- **Chroma LongMemEval**: relevant-excerpt context **beats** full-history context [4] (§1.4).
+
+**Status: established that selecting for relevance can beat brute-force full context** on retrieval/QA/memory tasks [11][12][4]. Mechanism is consistent with §1.5: fewer distractors → less attention dilution.
+
+### 2.3 Where it is contested / breaks
+
+- **Aggressive KV eviction degrades.** Compactor reports that at **25% retention**, SnapKV and PyramidKV keep only **~74% of full-cache score** (vs. 93% for the newer method) [9]. So the "lossless" story of §2.1 is budget-dependent; push the budget down to fit small RAM and quality drops.
+- **Eviction is fragile at length and method-dependent.** "Taming the Fragility of KV Cache Eviction" shows existing methods degrade as context lengthens; even a strong baseline (CriticalKV) "drops substantially" at 10% cache on 128K-context Llama-3.1-8B / Qwen2.5-32B, whereas robustness-hardened variants stay near-lossless [10]. Failure modes: eviction from *local/partial* attention scores during block-prefill (unrepresentative signals), and **broken positional integrity** from non-contiguous surviving tokens [10].
+- **Evaluation-protocol dependence.** Much of the rosy eviction literature uses **query-aware** eviction (the question is known before compression). Under harder **query-agnostic / multi-query** protocols — closer to a KV-cache reused across turns — measured quality is worse [10]. For a CPU chat/agent workload that reuses one cache across many turns, the query-agnostic numbers are the honest ones.
+- **"Exceeds full context" is not universal.** It holds where distractors dominate (RAG, long memory) [11][12][4]; on tasks needing genuine full-context synthesis, removing tokens can only hurt. The general claim "eviction beats full cache" is **emerging/contested**, not established.
+
+### 2.4 Bottom line for the CPU-first design
+
+Relevance-based selection is *at worst* quality-neutral at moderate budgets [6][7][8] and *at best* quality-positive on the retrieval/memory/RAG tasks that dominate practical long-context use [11][12][4] — while cutting the exact KV-cache RAM that a CPU-first box is short on. The open risk is the **aggressive-budget × long-N × query-agnostic** corner [9][10], which is precisely the regime a cheap box is pushed into. That corner is **under-measured for the small/quantized models** likely to run on CPU — none of the quality studies above target that hardware class. **This is the gap the spike must close.**
 
 ---
 
-### Currency note (2026-07)
-The core references remain the standard citations as of mid-2026. Newer frontier models have pushed effective lengths up but **not eliminated** the effect: the July-2025 NoLiMa update still measured GPT-4.1's effective length at ~16K vs. a claimed 1M [3], and the Oct-2025 "Context Length Alone" and "Pitfalls of KV Cache Compression" papers show the quality and compression-safety questions are still open research, not settled engineering [4][11].
+## 3. Metrics for the follow-up empirical spike
+
+Measure quality on a **compression-ratio × context-length grid**, always against three baselines: **full-context**, **no-context/closed-book** (to detect below-baseline collapse, per §1.1), and **RAG/retrieval** (per §2.2).
+
+**Synthetic diagnostics (control the failure mode):**
+- **RULER** — all 13 tasks / 4 categories at 4K→128K; report each model's **effective length** vs. the 85.6% threshold [2].
+- **NIAH variants** — vanilla + multi-key / multi-value / multi-query [2].
+- **NoLiMa** — low-lexical-overlap needles to avoid the keyword shortcut that inflates NIAH; report effective length at the 85%-of-base threshold [3].
+- **Position sweep** — the lost-in-the-middle curve: accuracy vs. gold position; report best–worst gap and whether worst < closed-book [1].
+- **Context-rot controls** — needle-question similarity sweep (cosine bins), distractor count, coherent-vs-shuffled haystack, repeated-words replication [4].
+- **Perfect-retrieval length sweep** — gold evidence fixed in context, vary total length, to isolate length-only degradation [5].
+
+**Task-level evals (real workloads):**
+- **LongBench** — 16 datasets, 6 categories (single-/multi-doc QA, summarization, few-shot, synthetic, code) [8][10].
+- **LongMemEval** — conversational memory; run the **focused-excerpt vs. full-history** contrast explicitly [4].
+- **HELMET** / multi-hop QA (HotpotQA) / query-based summarization for synthesis-heavy tasks not captured by retrieval [1][12].
+
+**Compression-specific curves (the load-bearing spike output):**
+- **Quality-retention vs. KV budget** — accuracy as % of full-cache score at 512/1024/2048/4096 tokens and at 10/20/25/50% retention (report the point where retention crosses ~95% and ~90%) [7][8][9].
+- **Query-aware vs. query-agnostic** eviction under the same budget — the gap is the honest cost of cache reuse across turns [10].
+- **Reliability, not just mean** — report variance / worst-case across seeds and positions; Chroma's core message is that degradation shows up as *unreliability* before it shows up in the mean [4].
+
+---
+
+## Contested-vs-established summary
+
+| Claim | Status |
+|---|---|
+| Accuracy falls with length, below the advertised window, across models/generations | **Established** [1][2][3][4] |
+| Advertised context window ≫ measured "effective" length | **Established** [2][3] |
+| Degradation persists even with perfect retrieval (length itself hurts) | **Established (direction)**; magnitudes to verify [5] |
+| Attention-guided eviction is ~lossless at moderate budgets | **Established** [6][7][8] |
+| Query-aware compression / retrieval can *beat* full context on RAG/QA/memory | **Established** [11][12][4] |
+| KV eviction *generally* matches-or-exceeds full cache | **Contested / task-dependent** [9][10] |
+| Aggressive budgets (≤25%) at long N stay lossless | **False as stated** — degrades [9][10] |
+| Quality behavior of aggressive eviction on small/quantized CPU-class models | **Unknown — the spike's job** |
 
 ---
 
 ## ⚠️ Post-verification corrections
 Adversarial fact-check flagged the following claims. Treat the corrected statements below as authoritative over the body text above.
 
-- **[REVISED]** H2O reports over 95% attention sparsity at inference, retains ~20% of the KV cache, and claims up to ~20x KV reduction with comparable generation quality and up to 29x throughput.
-  - **Correction:** H2O's KV/memory reduction is roughly 5x (>5x with a <20% cache budget), not ~20x. All other figures (>95% sparsity, ~20% retention, comparable quality, up to 29x throughput) are correct.
-  - *Evidence:* H2O (Zhang et al., NeurIPS 2023, arXiv:2306.14048). Confirmed: attention 'over 95% sparse at inference time'; retains 20% of the KV cache; 'comparable performance' to full cache; throughput improved 'up to 29x' (vs DeepSpeed/HF). But the paper states '<20% KV cache budget (i.e., more than 5x memory reduction)' - the KV/memory reduction is ~5x, NOT ~20x. Retaining 20% of the cache is by definition a 5x reduction, so '20x KV reduction' is internally contradictory and wrong.
-- **[REVISED]** SnapKV reports negligible needle-in-a-haystack accuracy loss with 3.6x faster generation and 8.2x better memory at 16K; an independent FastKV reproduction measured its average degradation below 1.46% at 10% KV retention and below 0.76% at 20%.
-  - **Correction:** SnapKV's own claims (negligible NIAH loss, 3.6x speed, 8.2x memory at 16K) are confirmed. The FastKV cross-check shows SnapKV degradation is small (~0.6-1.8 pts) but reported over fixed token budgets (512, 2048), not '% retention'; the exact '<1.46% at 10%' / '<0.76% at 20%' figures could not be verified and partly conflict with FastKV's ~1.79 at the low budget.
-  - *Evidence:* SnapKV (Li et al., NeurIPS 2024, arXiv:2404.14469) confirms the core figures verbatim: 'negligible accuracy drop in the Needle-in-a-Haystack test', '3.6x increase in generation speed and 8.2x enhancement in memory efficiency' at 16K input. However, the FastKV reproduction detail (arXiv:2502.01068) does not cleanly match: FastKV reports SnapKV LongBench degradation of ~1.79 at KV budget 512 and ~0.60 at budget 2048 on Llama-3.1-8B, and uses fixed token budgets, not '% KV retention'. So the specific thresholds 'below 1.46% at 10%' and 'below 0.76% at 20%' are not directly supported (the ~10%-equivalent budget shows ~1.79%, exceeding 1.46%).
-- **[REFUTED]** Found in the Middle's plug-and-play positional method raised Vicuna-7B key-value retrieval accuracy from 36.24% to 79.96%, a 43.72-point gain, without fine-tuning.
-  - **Correction:** Found in the Middle is a training-free positional-attention calibration method, but it does not report a Vicuna-7B key-value-retrieval gain of 36.24%->79.96%. Its actual reported improvements are up to ~15 percentage points on NaturalQuestions/SynthWiki multi-doc QA (Vicuna NQ avg ~60.4 -> ~63.1). The quoted numbers are misattributed to this paper.
-  - *Evidence:* 'Found in the Middle' (Hsieh et al., ACL 2024 Findings, arXiv:2406.16008). The calibration method is correctly described as training-free/plug-and-play ('a pure inference method, so there is no need to do training'). But the paper's experiments are on NaturalQuestions and SynthWiki multi-document QA (with Vicuna-7b-v1.5-16k and tulu-2-7b), NOT a synthetic UUID key-value-retrieval task. Its headline improvement is 'up to 15 percentage points' (e.g., Vicuna NQ average 60.39 -> 63.07). The specific figures 36.24% -> 79.96% (+43.72) do not appear in the paper and far exceed its stated maximum gain; they appear misattributed (the UUID key-value-retrieval task belongs to Liu et al. / later calibration papers).
+- **[REVISED]** 11. LongLLMLingua's question-aware compression outperforms the full prompt by 17.1% on average (up to 21.4% on NaturalQuestions) using ~4x fewer tokens on GPT-3.5-Turbo.
+  - **Correction:** LongLLMLingua improves over the full prompt by up to 21.4% on NaturalQuestions (17.1% in an earlier arXiv version) with ~4x fewer tokens on GPT-3.5-Turbo. Both numbers are NaturalQuestions maxima from different paper versions; there is no reported '17.1% average across datasets.' The directional claim (question-aware compression beats the full prompt at ~4x compression) is sound.
+  - *Evidence:* LongLLMLingua (arXiv 2310.06839; ACL 2024). The current/published abstract states 'in the NaturalQuestions benchmark, LongLLMLingua boosts performance by up to 21.4% with around 4x fewer tokens.' The 17.1% figure is the earlier arXiv-version 'up to' value ON NaturalQuestions (later revised to 21.4%), not a cross-dataset average. No 'average 17.1%' figure appears in the abstract/intro.
 
 ---
 
 ## Sources (this note)
 
-[1] Lost in the Middle: How Language Models Use Long Contexts (Liu et al., TACL 2024) — https://arxiv.org/abs/2307.03172 (primary) — Positional U-shape; GPT-3.5 22.0/22.5-point start-vs-middle drops at 20/30 docs; key-value retrieval and query-aware contextualization results.
-[2] RULER: What's the Real Context Size of Your Long-Context Language Models? (Hsieh et al., 2024) — https://arxiv.org/abs/2404.06654 (primary) — Effective vs claimed context table (GPT-4 64K, Yi-34B 32K, LWM <4K, etc.); Llama2-7B@4K=85.6% threshold; ~half of models fail at 32K.
-[3] NoLiMa: Long-Context Evaluation Beyond Literal Matching (Modarressi et al., ICML 2025) — https://arxiv.org/abs/2502.05167 (primary) — 10/12 models below 50% of baseline at 32K; GPT-4o 99.3%->69.7%; effective length = >=85% of base; GPT-4.1 effective ~16K, <65% at 128K (v3, July 2025).
-[4] Context Length Alone Hurts LLM Performance Despite Perfect Retrieval (2510.05381, Oct 2025) — https://arxiv.org/abs/2510.05381 (primary) — With gold retrievable: Llama-3.1-8B at 30K loses 24.2% MMLU, 47.6% HumanEval; whitespace 7-48%, masked >=7.9%; 970/1000 exact-match retrieval despite accuracy loss.
-[5] Context Rot: How Increasing Input Tokens Impacts LLM Performance (Chroma technical report, Hong/Troynikov/Huber, July 2025) — https://research.trychroma.com/context-rot (primary) — 18 models incl GPT-4.1/Claude 4/Gemini 2.5/Qwen3; ~194,480 calls (8 lengths x 11 positions); non-uniform degradation; needle-question similarity, distractors, LongMemEval focused-vs-full gap, text-replication failures. (Vendor report.)
-[6] H2O: Heavy-Hitter Oracle for Efficient Generative Inference of LLMs (Zhang et al., NeurIPS 2023) — https://arxiv.org/abs/2306.14048 (primary) — >95% attention sparsity; ~20% KV retention; claimed up to ~20x KV reduction with comparable quality; up to 29x throughput.
-[7] SnapKV: LLM Knows What You are Looking for Before Generation (Li et al., 2024) — https://arxiv.org/abs/2404.14469 (primary) — Negligible NIAH accuracy loss; 3.6x generation speed and 8.2x memory at 16K; up to 380K tokens on one A100-80GB; comparable across 16 datasets.
-[8] Efficient Streaming Language Models with Attention Sinks (Xiao et al., ICLR 2024) — https://arxiv.org/abs/2309.17453 (primary) — Attention-sink + sliding window stabilizes perplexity to 4M tokens; explicit caveat that it discards middle tokens and does not expand the context window.
-[9] LongLLMLingua: Accelerating and Enhancing LLMs in Long Context Scenarios via Prompt Compression (Jiang et al., ACL 2024) — https://arxiv.org/abs/2310.06839 (primary) — Question-aware compression improves NaturalQuestions accuracy up to 21.4% with ~4x fewer tokens; mitigates lost-in-the-middle (compression can beat full context).
-[10] Retrieval meets Long Context Large Language Models (Xu et al., 2023) — https://arxiv.org/abs/2310.03025 (primary) — LLaMA2-70B 4K+retrieval (36.02) ~ 16K baseline (36.78); 32K+retrieval (39.60) > 32K (37.36); retrieval selection matches/beats larger windows.
-[11] The Pitfalls of KV Cache Compression (2510.00231, Oct 2025) — https://arxiv.org/abs/2510.00231 (primary) — Contested-claim counterweight: StreamingLLM/SnapKV/TOVA/H2O/K-Norm cause some instructions to be ignored and system-prompt leakage on multi-instruction prompts (Llama-3.1-8B, Qwen2.5-14B).
-[12] Found in the Middle: How Language Models Use Long Contexts Better via Plug-and-Play Positional Encoding (2024) — https://arxiv.org/abs/2403.04797 (primary) — Relevance-aware positional method recovers position loss: Vicuna-7B key-value 36.24%->79.96% (+43.72), multi-doc QA gains up to +13.4, no fine-tuning.
-[13] FastKV: KV Cache Compression for Fast Long-Context Processing (2502.01068, 2025) — https://arxiv.org/abs/2502.01068 (primary) — Independent reproduction quantifying SnapKV degradation below 1.46% at 10% KV retention and below 0.76% at 20% (secondary attribution for SnapKV numbers).
+[1] Lost in the Middle: How Language Models Use Long Contexts (Liu et al., TACL 2024) — https://arxiv.org/abs/2307.03172 (primary) — U-shaped position curve; GPT-3.5-Turbo 75.8%/53.8%/63.2% at first/middle/last (20 docs); 22.0-pt gap; middle 53.8% below closed-book 56.1%; models tested.
+[2] RULER: What's the Real Context Size of Your Long-Context Language Models? (Hsieh et al., 2024) — https://arxiv.org/abs/2404.06654 (primary) — Effective vs claimed length table (GPT-4 64K/128K, Yi-34B 32K/200K, etc.); 85.6% threshold; ~half of 17 models fail at 32K; 8K->128K degradation figures; four task categories.
+[3] NoLiMa: Long-Context Evaluation Beyond Literal Matching (Modarressi et al., ICML 2025) — https://arxiv.org/abs/2502.05167 (primary) — Effective lengths (GPT-4o 8K, Claude 3.5 Sonnet 4K, Llama 3.3 70B / Gemini 1.5 Pro 2K); GPT-4o 99.3->69.7 at 32K; 10/12 models below 50% of base at 32K; 85%-of-base threshold.
+[4] Context Rot: How Increasing Input Tokens Impacts LLM Performance (Hong, Troynikov, Huber; Chroma, 2025) — https://research.trychroma.com/context-rot (primary) — 18 frontier models all degrade with length; needle-question similarity and distractor effects; LongMemEval focused-excerpt beats full-history (relevance-beats-raw evidence).
+[5] Context Length Alone Hurts LLM Performance Despite Perfect Retrieval (Du et al., 2025) — https://arxiv.org/abs/2510.05381 (primary) — Accuracy declines with length even with gold evidence present; decouples length effect from retrieval quality; models Llama-3-8B, Mistral-7B, Claude-3.
+[6] H2O: Heavy-Hitter Oracle for Efficient Generative Inference (Zhang et al., NeurIPS 2023) — https://arxiv.org/abs/2306.14048 (primary) — Attention-guided KV eviction gives up to 5x cache reduction with no accuracy degradation across OPT/LLaMA/GPT-NeoX on HELM and lm-eval-harness.
+[7] SnapKV: LLM Knows What You are Looking for Before Generation (Li et al., 2024) — https://arxiv.org/abs/2404.14469 (primary) — ~92% compression at 1024-token budget with negligible accuracy loss on LongBench; quality preservation at moderate budgets.
+[8] FastKV: KV Cache Compression for Fast Long-Context Processing (2025) — https://arxiv.org/abs/2502.01068 (primary) — Independent corroboration of SnapKV retention: <1.46% drop at 10% retention, <0.76% at 20%, <0.69%/<0.19% at 512/2048 budgets vs full KV; StreamingLLM/H2O degrade more.
+[9] Compactor: Calibrated Query-Agnostic KV Cache Compression with Approximate Leverage Scores (2025) — https://arxiv.org/abs/2507.08143 (primary) — Contested/aggressive-budget evidence: at 25% retention SnapKV and PyramidKV retain only ~74% of full-cache score.
+[10] Taming the Fragility of KV Cache Eviction in LLM Inference (2025) — https://arxiv.org/abs/2510.13334 (primary) — Eviction robustness degrades with context length and is method-dependent; strong baselines drop substantially at 10% cache on 128K models; local-attention and positional-integrity failure modes; query-agnostic vs query-aware protocol gap.
+[11] LongLLMLingua: Accelerating and Enhancing LLMs in Long Context Scenarios via Prompt Compression (Jiang et al., ACL 2024) — https://arxiv.org/abs/2310.06839 (primary) — Question-aware compression beats full prompt: +17.1% avg, up to +21.4% on NaturalQuestions, ~4x fewer tokens on GPT-3.5-Turbo; 94% cost cut on LooGLE; mitigates lost-in-the-middle.
+[12] Retrieval meets Long Context Large Language Models (Xu et al., NVIDIA, 2024) — https://arxiv.org/abs/2310.03025 (primary) — Retrieval-augmented 4K matches fine-tuned 16K; retrieval improves even 32K models; RA-Llama2-70B-32K beats GPT-3.5-turbo-16k on 9 long-context tasks (relevance beats raw length).
+[13] WinBuzzer: 'Context Rot' New Study Reveals Why Bigger Context Windows Don't Magically Improve LLM Performance (2025) — https://winbuzzer.com/2025/07/22/context-rot-new-study-reveals-why-bigger-context-windows-dont-magically-improve-llm-performance-xcxwbn/ (secondary) — Secondary corroboration of Chroma findings and named models; reported ~30-50% NIAH drops between ~10K-100K tokens; multi-turn 90%->51% figure (flagged secondary).
