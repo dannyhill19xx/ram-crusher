@@ -30,3 +30,36 @@ def kv_cache_bytes(m: ModelProfile, n_tokens: int, batch: int = 1) -> float:
     if m.kv_state_bytes > 0:
         return m.kv_state_bytes * batch
     return 2 * m.n_layers * m.n_kv_heads * m.head_dim * n_tokens * m.dtype_bytes * batch
+
+
+@dataclass(frozen=True)
+class StepBytes:
+    weight_bytes: float   # bytes read for weights per decode step (amortized over batch)
+    kv_bytes: float       # bytes read for KV per decode step (scales with batch)
+    tokens: int           # tokens produced per step (== batch)
+
+
+def bytes_per_step(m: ModelProfile, n_tokens: int, batch: int = 1,
+                   sparsity: float = 1.0) -> StepBytes:
+    """Bytes that must move per decode step. Weights are read once per step
+    (matmul reuses them across the batch); KV is per-sequence so it scales with batch."""
+    weight = m.active_weight_bytes
+    if m.kv_state_bytes > 0:
+        kv = m.kv_state_bytes * batch
+    else:
+        kv = sparsity * 2 * m.n_layers * m.n_kv_heads * m.head_dim * n_tokens * m.dtype_bytes * batch
+    return StepBytes(weight_bytes=weight, kv_bytes=kv, tokens=batch)
+
+
+def tokens_per_second(m: ModelProfile, n_tokens: int, batch: int, sparsity: float,
+                      weight_bw: float, kv_bw: float, overlap: bool = False) -> float:
+    """Memory-bound tok/s ceiling. `overlap=True` assumes weight I/O and KV I/O
+    (and compute) run concurrently -> bound by the slowest single stream;
+    `overlap=False` sums them (serial)."""
+    sb = bytes_per_step(m, n_tokens, batch, sparsity)
+    t_w = sb.weight_bytes / weight_bw
+    t_kv = sb.kv_bytes / kv_bw if sb.kv_bytes > 0 else 0.0
+    t_step = max(t_w, t_kv) if overlap else (t_w + t_kv)
+    if t_step <= 0:
+        return float("inf")
+    return sb.tokens / t_step
