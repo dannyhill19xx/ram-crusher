@@ -1,6 +1,7 @@
 import math
 import pytest
-from calc.ram_crusher_model import ModelProfile, kv_cache_bytes
+from calc.ram_crusher_model import (ModelProfile, kv_cache_bytes,
+                                     bytes_per_step, tokens_per_second, StepBytes)
 
 
 def test_kv_cache_bytes_classic_attention():
@@ -30,3 +31,45 @@ def test_active_weight_bytes_defaults_to_weight_bytes():
     m = ModelProfile(name="dense", n_layers=1, n_kv_heads=1, head_dim=1,
                      dtype_bytes=1.0, weight_bytes=42.0)
     assert m.active_weight_bytes == 42.0
+
+
+def _dense():
+    # 70B-ish int4: weights 35e9 bytes; 80 layers, 8 kv heads, head_dim 128, int4 kv (0.5)
+    return ModelProfile(name="70b-q4", n_layers=80, n_kv_heads=8, head_dim=128,
+                        dtype_bytes=0.5, weight_bytes=35e9)
+
+
+def test_bytes_per_step_serial_components():
+    m = _dense()
+    sb = bytes_per_step(m, n_tokens=100_000, batch=1, sparsity=1.0)
+    assert isinstance(sb, StepBytes)
+    assert sb.weight_bytes == pytest.approx(35e9)              # dense reads all weights
+    # kv = 2*80*8*128*100000*0.5 = 8.192e9
+    assert sb.kv_bytes == pytest.approx(2 * 80 * 8 * 128 * 100_000 * 0.5)
+    assert sb.tokens == 1
+
+
+def test_sparsity_reduces_kv_bytes():
+    m = _dense()
+    full = bytes_per_step(m, n_tokens=100_000, batch=1, sparsity=1.0).kv_bytes
+    sparse = bytes_per_step(m, n_tokens=100_000, batch=1, sparsity=0.05).kv_bytes
+    assert sparse == pytest.approx(0.05 * full)
+
+
+def test_batch_amortizes_weights_not_kv():
+    m = _dense()
+    sb = bytes_per_step(m, n_tokens=1_000, batch=16, sparsity=1.0)
+    assert sb.weight_bytes == pytest.approx(35e9)              # weights read once per step
+    assert sb.tokens == 16                                     # 16 tokens produced per step
+    single = bytes_per_step(m, n_tokens=1_000, batch=1, sparsity=1.0)
+    assert sb.kv_bytes == pytest.approx(single.kv_bytes * 16)  # kv scales with batch
+
+
+def test_tokens_per_second_serial_vs_overlap():
+    m = _dense()
+    tps_serial = tokens_per_second(m, n_tokens=100_000, batch=1, sparsity=1.0,
+                                   weight_bw=800e9, kv_bw=800e9, overlap=False)
+    tps_overlap = tokens_per_second(m, n_tokens=100_000, batch=1, sparsity=1.0,
+                                    weight_bw=800e9, kv_bw=800e9, overlap=True)
+    assert tps_overlap > tps_serial                            # overlap hides the smaller stream
+    assert tps_serial > 0
