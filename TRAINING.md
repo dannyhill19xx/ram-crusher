@@ -77,6 +77,16 @@ new-task acc AFTER : 0.99   (adapted by training ~1% of params, on CPU)
 
 Training ~1 % of the parameters is what makes gradient/optimizer memory negligible — the concrete mechanism behind the whole §2 ladder. The same PEFT applies to real models via `transformers`+`peft` (and 4-bit base via `bitsandbytes`/QLoRA).
 
+**Scaled to a REAL model on CPU (`spike/lora_real.py`).** Qwen2.5-0.5B-Instruct (494 M params), `transformers`+`peft`, **0.11 % trainable (540 K params)**, fine-tuned on the 16 GB GPU-less box:
+
+```
+BEFORE: "I don't have any specific information about a project called ..."
+loss 2.56 -> 0.04 (12 epochs)
+AFTER : "The access code is 48213."   (LEARNED)
+```
+
+Real-scale parameter-efficient adaptation runs on cheap CPU hardware. Honest finding: an *unseen paraphrase* produced a wrong code ("...78632") — 5 examples overfit the trained phrasings without generalizing the fact; that needs more/diverse data, not more compute. The method (adapt a real pretrained model via ~0.1 % of params on CPU) is validated; data, not hardware, is the next bottleneck.
+
 ### 3d. MeZO forward-only training on CPU (`spike/mezo_cpu.py`)
 Trained the toy attention model on recall using **only forward passes** (two per step; the gradient is a scalar directional estimate, and the perturbation `z` is regenerated from a stored seed — so no full-model gradient is ever materialized):
 
