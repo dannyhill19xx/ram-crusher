@@ -56,4 +56,6 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 
 - ✅ **Placement:** `ConsistentHashRing` (`ramcrusher/swarm.py`, 5 tests) — balanced, minimal-disruption routing under churn.
 - ✅ **Network overlap:** `spike/swarm_sim.py` — placement across peers + prefetch hiding network latency (1.43×).
-- ⏭ **Next:** a real transport (gRPC/libp2p) with a 2-process local demo; shard replication + failure re-routing; network-cost term in `KnapsackPolicy`; a DiLoCo-style rare-sync LoRA across two nodes.
+- ✅ **Real transport:** `ramcrusher/net.py` — HTTP `PeerServer` (each holds a corpus shard) + `DistributedStore` fan-out/merge with dead-peer tolerance (4 integration tests over real TCP). `DistributedStore` is a **drop-in for `ContextStore`**, so the same `Engine` + `KnapsackPolicy` run over the swarm unchanged.
+- ✅ **Multi-process demo:** `spike/swarm_demo.py` — 3 peer *processes* over real TCP (needle on one), coordinator fans out, applies [2] under budget, and the real 0.5B model answers CORRECTLY (needle fetched over the network) in ~9 s.
+- ⏭ **Next:** shard replication + failure re-routing; a network-cost term in `KnapsackPolicy` (relevance per RTT); a DiLoCo-style rare-sync LoRA across two nodes; WAN transport (beyond loopback) + encryption/verification for untrusted peers.
