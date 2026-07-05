@@ -94,10 +94,16 @@ def _minmax(v):
 
 
 class HybridRetriever(Retriever):
-    """Weighted combination of min-max-normalized component scores."""
+    """Fuse component retrievers. Default fusion is **reciprocal-rank fusion (RRF)**:
+    each component contributes w/(k0+rank), which is robust to score scale and to a
+    component that is pure noise (min-max score-averaging lets a noisy retriever
+    dilute a strong one — measured in spike/dense_retrieval.py). fusion="score"
+    keeps the legacy min-max weighted-sum."""
 
-    def __init__(self, parts):
+    def __init__(self, parts, fusion="rrf", k0=60):
         self.parts = parts            # list of (retriever, weight)
+        self.fusion = fusion
+        self.k0 = k0
         self._chunks = []
 
     def index(self, chunks):
@@ -106,8 +112,15 @@ class HybridRetriever(Retriever):
             r.index(chunks)
 
     def scores(self, query):
-        combined = [0.0] * len(self._chunks)
+        n = len(self._chunks)
+        combined = [0.0] * n
         for r, w in self.parts:
-            for i, s in enumerate(_minmax(r.scores(query))):
-                combined[i] += w * s
+            s = r.scores(query)
+            if self.fusion == "rrf":
+                order = sorted(range(n), key=lambda i: s[i], reverse=True)
+                for rank, idx in enumerate(order):
+                    combined[idx] += w / (self.k0 + rank + 1)
+            else:
+                for i, v in enumerate(_minmax(s)):
+                    combined[i] += w * v
         return combined
