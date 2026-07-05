@@ -1,0 +1,97 @@
+# RAM Crusher — Architecture
+
+**A CPU-primary "LLM Memory OS": three algorithmic families composed as four layers so a cheap box answers over a corpus far larger than its RAM/context window — without swapping.**
+
+- **Status:** engineering contract, derived from [FEASIBILITY.md](FEASIBILITY.md) + [SPIKE.md](SPIKE.md). Guides the MVP→v1→v2 build.
+- **Prime directive (from spike finding F3):** the manager optimizes to a **RAM + bandwidth budget**; the hard cliff is **RAM→swap**, not RAM→NVMe. Never trigger swap.
+
+---
+
+## 1. Why layers, not a choice
+
+The spike proved no single family suffices on cheap hardware:
+
+- **Dense attention** — 100% recall at ≤8K, but decode falls 53→24 tok/s as KV grows and it swaps on a 16 GB box.
+- **Memoryless (RWKV)** — flat ~24 tok/s and never swaps, but recall collapses (40%→0%) — the "Repeat After Me" ceiling.
+
+So the families are **complementary layers**, each answering a different question:
+
+| Layer | Family | Answers | Responsible for | Spike/feasibility basis |
+|---|---|---|---|---|
+| **[3b] Semantic store** | 3 (external memory: MemGPT/RAG) | *What* of the huge corpus to bring into the window | Long-term "disk": corpus → retrievable semantic chunks; grounding for factuality | §5 (selection preserves/raises quality); the real anti-hallucination lever (§4) |
+| **[3a] Compute core** | 3 (SSM/RWKV + thin attention) | *How* to decode cheaply without unbounded growth | Flat-speed working memory that carries the "gist"; O(1)/token → never grows KV → never swaps | SPIKE F2 (flat), F3 (no swap) |
+| **[2] Relevance/policy** | 2 (Quest/H2O/InfLLM) | *Which* KV pages to keep hot / load per step | The MMU / page-replacement: eviction + query-aware top-k selection over offloaded KV | SPIKE F5 (pure memoryless loses recall → needs a selective attention channel) |
+| **[1] Tiered KV store** | 1 (PagedAttention/LMCache) | *Where* KV bytes live and how they move/reuse | Virtual memory: KV blocks RAM⇄NVMe, reuse across turns/sessions, budget guard | SPIKE F1 (cliff when KV spills), calc model |
+
+**Soviet lineage mapping (from [research/02](research/02-soviet-lineage.md)):** [3a] = Stratonovich sufficient-statistic state; [2] = Pontryagin/Kantorovich optimal allocation; [1] = Kotelnikov/Kolmogorov "how little to retain"; [3b] = Pospelov situational/semantic memory.
+
+---
+
+## 2. The stack
+
+```
+┌─ Application (JVM, later) ───────────────────────────────────┐
+│   @ContextStore / agent & RAG API                            │
+└──────────────┬───────────────────────────────────────────────┘
+     Panama FFM — COARSE boundary ("advance N tokens"), zero-copy off-heap
+┌──────────────▼──── Core (native C/C++/Rust; MVP in Python) ──┐
+│  [2] Relevance / Policy   hot-set · eviction · top-k pages   │
+│  [3a] Compute core        hybrid SSM + thin attention        │
+│  [1] Tiered KV store      PagedAttention blocks · RAM⇄NVMe · │
+│                           reuse · BUDGET GUARD (never swap)   │
+│  [3b] Semantic store      corpus → chunks → retrieval         │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The application "sees" a 500 GB context; the hot path holds only a bounded working set + an O(1) state + a retrievable disk. This delivers the original "10–100× more context than RAM" vision **honestly** — not by paging one giant KV to SSD (the naive idea the feasibility study disproved), but by keeping the corpus cheap on disk ([3b]), the gist in O(1) state ([3a]), and only the *relevant* KV pages hot ([2] over [1]).
+
+---
+
+## 3. Inter-layer contracts (interfaces)
+
+Concrete types the MVP implements (Python now; the same shapes map to the native API later).
+
+```
+Chunk            = { id, text, tokens:int, source:str, position:int }
+
+[3b] ContextStore
+    ingest(docs: Iterable[str|Doc]) -> None        # chunk + index
+    retrieve(query: str, k: int)    -> list[Chunk] # ranked by relevance
+
+[1] MemoryBudget  (backed by calc/ram_crusher_model)
+    __init__(ram_budget_bytes, ModelProfile, headroom_frac)
+    per_token_kv_bytes()            -> float
+    max_context_tokens()            -> int          # largest N s.t. weights+KV(N)+headroom <= budget
+    fits(n_tokens)                  -> bool          # the never-swap guard
+
+[2] WorkingWindow  (relevance = eviction policy, MVP form)
+    pack(system, retrieved: list[Chunk], query, budget_tokens, count_tokens) -> PackResult
+    #   fills the window with top-ranked chunks that fit; drops the rest;
+    #   returns {prompt, used_tokens, kept:int, dropped:int}
+
+Engine  (orchestrator)
+    answer(query) -> {text, kept, dropped, used_tokens, within_budget}
+    #   retrieve([3b]) -> budget-cap([1]) -> pack([2]) -> generate([3a] via injected model)
+```
+
+**Contract between layers, one request:**
+1. `Engine.answer(q)` asks **[1] MemoryBudget** for `max_context_tokens()` given the model + RAM budget (the never-swap cap).
+2. asks **[3b] ContextStore** for the top-k relevant chunks.
+3. hands them to **[2] WorkingWindow.pack**, which keeps the highest-ranked chunks that fit under the budget and **drops the rest** (relevance-ranked eviction — the MVP stand-in for query-aware selection).
+4. sends the packed prompt to the **[3a] compute core** (MVP: llama.cpp dense model; v2: hybrid) and returns the answer with budget/eviction telemetry.
+
+---
+
+## 4. Build order (by proven-ness)
+
+- **MVP — now, proven:** **[3b] + [1]-budget + [2]-lite packing** over llama.cpp. Delivers "corpus ≫ window/RAM, answered on a cheap CPU box, never swaps." Directly fixes the recall collapse the spike measured for naive long-context. *(This is what we build in this repo now, in `ramcrusher/`.)*
+- **v1 — the differentiator (white-space):** real **[2] query-aware sparse retrieval over offloaded KV** (Quest+InfLLM+LMCache fusion), latency-first, CPU-primary + true **[1] KV tiering/reuse** across turns.
+- **v2 — research:** **[3a] hybrid SSM core** to fix the speed↔recall tradeoff we measured (dense 100%/slow ↔ RWKV fast/13%).
+- **Delivery:** JVM `@ContextStore` SDK + orchestration over the native core via Panama FFM (coarse boundary); MVP is Python to validate the layer contracts fast, then port the hot path to native.
+
+---
+
+## 5. Non-goals / honesty
+- MVP retrieval is lexical (BM25-lite) — pluggable; dense embeddings are a drop-in later. The MVP proves the *memory-OS plumbing*, not SOTA retrieval.
+- MVP KV "tiering" is the budget guard + relevance packing, not yet physical NVMe block paging (that is v1).
+- The compute core in the MVP is a stock llama.cpp dense model; the hybrid ([3a]) is v2.
