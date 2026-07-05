@@ -1,0 +1,92 @@
+# Training on cheap CPU hardware — problems, ladder of solutions, and what we ran
+
+**Question:** what must be solved to train a full-size model on our box (16 GB RAM, 8-core CPU, no GPU)?
+**Short answer:** from-scratch pretraining of a full-size model on one CPU is *physically* impossible — no algorithm closes that gap. But **adapting** a pretrained model (fine-tuning) is feasible, and we demonstrate it here on this box. The binding wall is **memory**; the winning family is **parameter-efficient / memory-efficient fine-tuning**, which is the same virtual-memory/tiering idea RAM Crusher applies to inference — now applied to training.
+
+---
+
+## 1. The three walls (state them honestly)
+
+### 1a. Compute wall — kills from-scratch pretraining outright
+A Chinchilla-optimal pretrain of even a ~1 B model is on the order of 10¹⁹–10²⁰ FLOPs; a frontier 7–70 B run is 10²²–10²⁴⁺. This 8-core CPU sustains ~10¹¹–10¹² useful FLOP/s. So:
+
+- 1 B from scratch ≈ 10²⁰ / 10¹¹ ≈ **~10⁹ s ≈ 30+ years**; 7 B ≈ centuries–millennia.
+
+This is arithmetic, not an engineering gap — **no algorithm makes CPU-from-scratch-pretraining of a full-size model tractable.** The honest reframe: **don't pretrain — adapt.** Fine-tuning touches 10³–10⁶× fewer FLOPs (small data, few hundred steps), which *is* within reach.
+
+### 1b. Memory wall — the real, solvable problem for fine-tuning
+Naïve full fine-tuning of a 7 B model in fp16/fp32 needs, roughly:
+
+| Item | 7 B cost |
+|---|---|
+| Weights (fp16) | ~14 GB |
+| Gradients (fp16) | ~14 GB |
+| Adam optimizer state (m,v, fp32) | ~56 GB |
+| Activations (batch-dependent) | GBs more |
+| **Total** | **~85–100 GB** ≫ 16 GB |
+
+Optimizer state + gradients + activations — *not the weights* — are the blowup. Every solution below attacks exactly those.
+
+### 1c. Time/bandwidth wall — slow but not fatal for small jobs
+CPU decode/train is memory-bandwidth-bound (SPIKE.md). Fine-tuning a *small* model or a *tiny trainable subset* on a *small dataset* for a *few hundred steps* runs in minutes–hours on CPU — we did it below.
+
+---
+
+## 2. The ladder of solutions (what solves the memory wall)
+
+Ordered from "mild" to "extreme," each removing more of the 1b blowup. Cited; the ones we ran on this box are marked ✅.
+
+1. **Adapt, don't pretrain** — transfer-learn from an open pretrained model. Prerequisite for everything else.
+2. **Quantize the frozen base** — 4-bit base ⇒ 7 B weights ≈ 3.5 GB. **QLoRA** (Dettmers 2023, arXiv:2305.14314): 4-bit NF4 base + LoRA, fine-tune a 65 B on a single 48 GB GPU; the same math shrinks a 7 B into commodity RAM.
+3. ✅ **LoRA / PEFT** (Hu 2021, arXiv:2106.09685) — freeze the base, train low-rank adapters (0.1–1 % of params) ⇒ gradients + optimizer state for MBs, not GBs. **Demonstrated on this CPU** (§3).
+4. **Gradient checkpointing** (Chen 2016, arXiv:1604.06174) — recompute activations in backward ⇒ activation memory √-reduced, trading compute for RAM.
+5. **8-bit / paged optimizers** (Dettmers 2021, arXiv:2110.02861) — Adam state in 8-bit, and *paged* to CPU/NVMe to survive spikes.
+6. **GaLore** (Zhao 2024, arXiv:2403.03507) — project gradients to low rank ⇒ full-parameter training at LoRA-like optimizer memory (pre-train a 7 B on a 24 GB card).
+7. ✅-adjacent **MeZO — zeroth-order, forward-only** (Malladi 2023, arXiv:2305.17333) — estimate the gradient from two *forward* passes (perturb ±ε, use the loss difference); **no backprop, no gradients, no activation graph** ⇒ *training memory = inference memory*. The extreme answer: if you can *run* the model, you can *tune* it. (We ran the toy hybrid with backprop; MeZO is the path to tune a model too big to backprop on CPU — flagged as the next experiment.)
+8. **CPU/NVMe offload of optimizer + gradients** — **ZeRO-Offload / ZeRO-Infinity** (Ren 2021 arXiv:2101.06840; Rajbhandari 2021 arXiv:2104.07857). This is **literally RAM Crusher's virtual-memory thesis applied to training**: keep the trainable state on cheap DRAM/NVMe, stream it to compute on demand, never exceed the RAM budget (finding F3). See §4.
+9. **Ternary/low-bit training** — **BitNet b1.58** (Ma 2024, arXiv:2402.17764): 1.58-bit weights make both training and inference dramatically cheaper; a research path to models that are cheap to train *by construction*.
+
+**Rule of thumb for our box:** *adapt a 4-bit-quantized small base (0.5–3 B) with LoRA*, gradient-checkpointed, 8-bit optimizer, offloading optimizer state to NVMe if needed. That is a real, runnable recipe — not a fantasy of CPU pretraining.
+
+---
+
+## 3. What we actually ran on this box (experiments)
+
+### 3a. Hybrid SSM+attention trained to solve recall (`spike/hybrid_recall.py`)
+The v2 [3a] thesis, trained on CPU in minutes on the associative-recall task that separates fixed-state from attention:
+
+| model (params) | acc@4 | acc@8 | acc@16 | acc@24 |
+|---|---|---|---|---|
+| SSM (16k) | 0.33 | 0.25 | 0.16 | **0.12** |
+| attention (25k) | 1.00 | 1.00 | 1.00 | 0.79 |
+| **hybrid (21k)** | 1.00 | 1.00 | 1.00 | **1.00** |
+
+Pure fixed-state SSM degrades as the number of bindings grows (the recall ceiling from "Repeat After Me"). The **hybrid recovers full recall with fewer params than pure attention** — direct, locally-trained evidence for the hybrid recommendation (FEASIBILITY §4, ARCHITECTURE v2).
+
+### 3b. LoRA fine-tuning on CPU (`spike/lora_cpu.py`)
+The achievable training path, demonstrated: freeze a model trained on recall, adapt it to a domain shift by training a rank-4 head adapter:
+
+```
+base params        : 25,216 (frozen)
+LoRA trainable     : 256  (1.02% of the model)
+new-task acc BEFORE: 0.00   (frozen base is wrong for the shifted domain)
+new-task acc AFTER : 0.99   (adapted by training ~1% of params, on CPU)
+```
+
+Training ~1 % of the parameters is what makes gradient/optimizer memory negligible — the concrete mechanism behind the whole §2 ladder. The same PEFT applies to real models via `transformers`+`peft` (and 4-bit base via `bitsandbytes`/QLoRA).
+
+### 3c. Inference-side optimization (`spike/kv_quant.py`, see SPIKE.md phase 4)
+Not training, but part of "optimize the work": flash-attention is a measured decode-speed win (+14–25 %, no quality cost); KV-quantization is a *memory* lever (2–4× more context/GB) but **not** a speed win on CPU (dequant cost) and q4 KV hurt recall. Both integrated as knobs (flash on by default).
+
+---
+
+## 4. The synthesis: "RAM Crusher for training" (v3 direction)
+
+The memory wall for training (§1b) is the *same shape* as the memory wall for long-context inference: a working set too big for RAM, most of it cold at any instant. RAM Crusher's answer for inference — tier across RAM/NVMe, keep only the hot set, never swap (F3) — is exactly ZeRO-Infinity's answer for training (offload optimizer/gradients to NVMe, stream on demand). So the natural **v3**: extend the [1] tiered store + [2] budget guard to hold *optimizer state and gradients*, giving a single CPU-primary memory manager that serves **both inference and PEFT training** under one never-swap budget. The `MemoryBudget` we already built ([1]) generalizes: `weights + KV + (adapters + optimizer state)` ≤ budget.
+
+---
+
+## 5. Honest limits / next experiments
+- We trained **toy** models (≤25 k params). The *mechanisms* (hybrid recall, LoRA adaptation) are validated; scaling to a real 0.5–3 B LoRA fine-tune on CPU needs `transformers`+`peft`+`bitsandbytes` and hours, not minutes — feasible, not yet run here.
+- **MeZO forward-only** (§2.7) is the most promising unrun experiment for tuning a model too big to backprop on 16 GB — next up.
+- From-scratch pretraining of a full-size model on CPU remains **out of scope by physics** (§1a); we do not claim otherwise.

@@ -133,6 +133,21 @@ Running the *same* needle-in-a-haystack through the MVP engine ([3b] retrieve �
 
 **Accuracy 6/6 = 100%** — versus raw RWKV's 0% at ≥4K (phase 2) — because retrieval surfaces the needle chunk into a bounded window, erasing positional bias. The eval *earned its keep*: a first run scored 67% (both misses at depth 0.5), root-caused to naive fixed-size chunking **splitting the fact across a chunk boundary**; adding chunk overlap restored 100%. This is the [3b] layer doing exactly what [3a] alone could not (finding F5). Harness: [spike/eval_rag.py](spike/eval_rag.py).
 
+### Phase 4 — inference optimization: flash-attention + KV-quantization (`spike/kv_quant.py`)
+
+Attacking the bandwidth wall directly on the dense 0.5B, isolating flash-attn from KV precision:
+
+| config | KV B/tok | tok/s@2048 | tok/s@8192 | NIAH@4k |
+|---|---|---|---|---|
+| f16 (baseline) | 12,288 | 30.8 | 18.6 | 3/3 |
+| **f16 + flash** | 12,288 | **38.3** | **21.1** | 3/3 |
+| q8_0 + flash | 6,513 | 33.3 | 13.0 | 3/3 |
+| q4_0 + flash | 3,441 | 32.7 | 13.1 | **1/3** |
+
+Two naive assumptions **falsified**: (1) *fewer KV bytes ⇒ faster* — false on CPU: quantized-KV **dequantization compute outweighs the bandwidth saving**, so q8/q4 are *slower* than f16+flash. (2) *KV-quant is free* — false: **q4_0 KV degraded recall to 1/3**. **Verdict:** flash-attention is a clean +14–25 % decode win with no quality cost (**integrated as default**); KV-quantization is a **memory** knob (2–4× more context per GB → pushes the swap cliff out, F3), **not** a speed win on CPU, and q4 KV is unsafe for recall. This is the kind of result that only falls out of *trying the variant and measuring*, not reasoning from "fewer bytes."
+
+*(Training-side experiments — hybrid SSM+attention and LoRA-on-CPU — live in [TRAINING.md](TRAINING.md).)*
+
 ---
 
 ## 7. Why this matters for the product thesis

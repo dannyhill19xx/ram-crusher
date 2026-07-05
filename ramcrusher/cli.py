@@ -61,6 +61,9 @@ def main():
     ap.add_argument("--ram-frac", type=float, default=0.4)
     ap.add_argument("--query", default="What is the access code for project meridian?")
     ap.add_argument("--policy", choices=["rank", "knapsack"], default="knapsack")
+    # flash-attn is a measured speed win with no quality cost (SPIKE.md phase 4);
+    # kv-type f16 is default — q8_0 trades speed for ~2x more context per GB (memory, not speed).
+    ap.add_argument("--kv-type", choices=["f16", "q8_0"], default="f16")
     # Qwen2.5-0.5B architecture (for the KV budget); f16 KV in llama.cpp
     ap.add_argument("--n-layers", type=int, default=24)
     ap.add_argument("--n-kv-heads", type=int, default=2)
@@ -78,8 +81,9 @@ def main():
     print(f"     corpus: {corpus_words:,} words in {len(store):,} chunks")
 
     print("[3a] loading compute core (llama.cpp)...", flush=True)
+    kv = 8 if args.kv_type == "q8_0" else 1   # GGML_TYPE: Q8_0=8, F16=1
     llm = llama_cpp.Llama(model_path=args.model, n_ctx=args.n_ctx, n_threads=8,
-                          n_batch=512, verbose=False)
+                          n_batch=512, flash_attn=True, type_k=kv, type_v=kv, verbose=False)
     count_tokens = lambda s: len(llm.tokenize(s.encode(), add_bos=False))
 
     def generate(prompt):
