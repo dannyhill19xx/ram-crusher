@@ -96,6 +96,15 @@ Not training, but part of "optimize the work": flash-attention is a measured dec
 
 The memory wall for training (§1b) is the *same shape* as the memory wall for long-context inference: a working set too big for RAM, most of it cold at any instant. RAM Crusher's answer for inference — tier across RAM/NVMe, keep only the hot set, never swap (F3) — is exactly ZeRO-Infinity's answer for training (offload optimizer/gradients to NVMe, stream on demand). So the natural **v3**: extend the [1] tiered store + [2] budget guard to hold *optimizer state and gradients*, giving a single CPU-primary memory manager that serves **both inference and PEFT training** under one never-swap budget. The `MemoryBudget` we already built ([1]) generalizes: `weights + KV + (adapters + optimizer state)` ≤ budget.
 
+**Built + measured (v3 first increment).** `ramcrusher/tiered.py` adds the reusable overlap primitive: a `ShardStore` (byte shards on NVMe) + `prefetch_iter` (a background thread loads the next shard while the consumer computes on the current — the legitimate role of async threads: hide waiting, not create FLOPs). Measured on real NVMe (`spike/overlap.py`, 12×64 MB shards, real reads ~1.8 GB/s, compute balanced to the read time):
+
+```
+SERIAL (read then compute) : 0.83 s
+OVERLAPPED (prefetch next)  : 0.67 s   -> 1.24x, cores 47% -> 58% busy
+```
+
+The overlap is real but *partial*: the theoretical floor is max(io, compute)=0.44 s, and we hit 0.67 s because the shard **read** and the **matmul** both saturate **memory bandwidth** and contend — the same wall from SPIKE.md, now inside the scheduler. The win grows the more I/O-*wait*-bound the offload tier is (slower/remote NVMe, network), where the prefetch thread mostly waits instead of competing for memory bandwidth, and with true async DMA (io_uring/mmap). Either way: offloaded training state need not stall the cores, and the same `prefetch_iter` will serve KV-page offload for inference (v1 native).
+
 ---
 
 ## 5. Honest limits / next experiments
