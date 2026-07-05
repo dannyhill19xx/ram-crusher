@@ -9,6 +9,8 @@ cross the network.
 DistributedStore is a DROP-IN for ContextStore at the retrieval interface, so the
 same Engine + [2] policy run over the swarm unchanged.
 """
+import hashlib
+import hmac
 import json
 import threading
 import urllib.parse
@@ -17,6 +19,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
+
+def sign(secret, text):
+    """HMAC-SHA256 of chunk text under the owner's key. Untrusted peers cannot
+    produce a valid signature for content they were not given by the owner, so
+    the coordinator rejects fabricated/tampered chunks. (Does NOT stop omission,
+    score manipulation, or eavesdropping — see SWARM.md §5.)"""
+    return hmac.new(secret.encode(), text.encode(), hashlib.sha256).hexdigest()
 
 
 @dataclass
@@ -28,14 +38,16 @@ class RemoteChunk:
 
 
 class PeerServer:
-    def __init__(self, store, host="127.0.0.1", port=0):
+    def __init__(self, store, host="127.0.0.1", port=0, secret=None):
         self.store = store
+        self.secret = secret                       # owner key; host=0.0.0.0 to serve on the WAN
         self._httpd = ThreadingHTTPServer((host, port), self._handler())
         self.port = self._httpd.server_address[1]
         self._thread = None
 
     def _handler(self):
         store = self.store
+        secret = self.secret
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -58,8 +70,10 @@ class PeerServer:
                     q = qs.get("query", [""])[0]
                     k = int(qs.get("k", ["5"])[0])
                     scored = store.retrieve_scored(q, k)
-                    self._send(200, {"hits": [{"text": c.text, "score": s, "source": c.source}
-                                              for c, s in scored]})
+                    self._send(200, {"hits": [
+                        {"text": c.text, "score": s, "source": c.source,
+                         "sig": sign(secret, c.text) if secret else ""}
+                        for c, s in scored]})
                 else:
                     self._send(404, {"error": "not found"})
 
@@ -89,18 +103,23 @@ class PeerServer:
 
 
 class DistributedStore:
-    def __init__(self, peer_urls, timeout=2.0):
+    def __init__(self, peer_urls, timeout=2.0, secret=None):
         self.peer_urls = list(peer_urls)
         self.timeout = timeout
+        self.secret = secret                           # if set, verify every hit's owner signature
 
     def _ask(self, url, query, k):
         try:
             req = f"{url}/retrieve?query={urllib.parse.quote(query)}&k={k}"
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 data = json.load(r)
-            return [(RemoteChunk(h["text"], h.get("source", "peer"),
-                                 fetch_cost=len(h["text"].split())),   # bytes over the wire (word proxy)
-                     h["score"]) for h in data.get("hits", [])]
+            out = []
+            for h in data.get("hits", []):
+                if self.secret and not hmac.compare_digest(h.get("sig", ""), sign(self.secret, h["text"])):
+                    continue                           # drop forged/tampered content (bad signature)
+                out.append((RemoteChunk(h["text"], h.get("source", "peer"),
+                                        fetch_cost=len(h["text"].split())), h["score"]))
+            return out
         except Exception:
             return []                                  # churn: skip dead/slow peer
 

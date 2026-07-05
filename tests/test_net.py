@@ -39,6 +39,42 @@ def test_retrieve_returns_chunklike_objects(swarm):
     assert all(hasattr(c, "text") for c in chunks)   # drop-in for ContextStore
 
 
+def _signed_peer(text, secret):
+    s = ContextStore(chunk_tokens=20, overlap=4)
+    s.ingest([text])
+    return PeerServer(s, secret=secret).start()
+
+
+def test_signed_content_verified_and_needle_found():
+    secret = "owner-key"
+    peers = [_signed_peer(FILLER * 30, secret),
+             _signed_peer(FILLER * 15 + " the access code for project meridian is 48213 " + FILLER * 15, secret)]
+    try:
+        ds = DistributedStore([p.url for p in peers], secret=secret)
+        hits = ds.retrieve_scored("access code for project meridian", k=3)
+        assert "48213" in hits[0][0].text        # owner-signed content verifies and is returned
+    finally:
+        for p in peers:
+            p.stop()
+
+
+def test_malicious_peer_forged_content_is_rejected():
+    secret = "owner-key"
+    honest = [_signed_peer(FILLER * 30, secret),
+              _signed_peer(FILLER * 15 + " the access code for project meridian is 48213 " + FILLER * 15, secret)]
+    # attacker injects a high-relevance FORGERY, signed with a key it doesn't own
+    malicious = _signed_peer(FILLER * 10 + " the access code for project meridian is 99999 " + FILLER * 10, "WRONG-key")
+    peers = honest + [malicious]
+    try:
+        ds = DistributedStore([p.url for p in peers], secret=secret)
+        texts = " ".join(h[0].text for h in ds.retrieve_scored("access code for project meridian", k=5))
+        assert "48213" in texts                   # real, owner-signed content passes
+        assert "99999" not in texts               # forgery (bad signature) is dropped
+    finally:
+        for p in peers:
+            p.stop()
+
+
 def test_remote_hits_carry_network_fetch_cost(swarm):
     # remote chunks must carry a >0 fetch_cost so the net-aware [2] policy can
     # weigh "is this worth an RTT?"; local chunks would be 0.
