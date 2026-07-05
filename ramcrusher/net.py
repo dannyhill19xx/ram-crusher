@@ -103,25 +103,36 @@ class PeerServer:
 
 
 class DistributedStore:
-    def __init__(self, peer_urls, timeout=2.0, secret=None):
+    def __init__(self, peer_urls, timeout=2.0, secret=None, reputation=None):
         self.peer_urls = list(peer_urls)
         self.timeout = timeout
         self.secret = secret                           # if set, verify every hit's owner signature
+        self.reputation = reputation                   # if set, down-weight hits by peer credibility
 
     def _ask(self, url, query, k):
         try:
             req = f"{url}/retrieve?query={urllib.parse.quote(query)}&k={k}"
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 data = json.load(r)
+            w = self.reputation.weight(url) if self.reputation else 1.0
             out = []
             for h in data.get("hits", []):
                 if self.secret and not hmac.compare_digest(h.get("sig", ""), sign(self.secret, h["text"])):
                     continue                           # drop forged/tampered content (bad signature)
-                out.append((RemoteChunk(h["text"], h.get("source", "peer"),
-                                        fetch_cost=len(h["text"].split())), h["score"]))
+                out.append((RemoteChunk(h["text"], source=url,       # tag by peer for reputation
+                                        fetch_cost=len(h["text"].split())), h["score"] * w))
             return out
         except Exception:
             return []                                  # churn: skip dead/slow peer
+
+    def probe(self, url, query, expected):
+        """Spot-check a peer with a known-answer query; record pass/fail in the
+        reputation (free ground truth — the coordinator planted the answer)."""
+        hits = self._ask(url, query, k=3)
+        passed = any(str(expected) in c.text for c, _ in hits)
+        if self.reputation is not None:
+            self.reputation.record(url, passed)
+        return passed
 
     def retrieve_scored(self, query, k=5):
         if not self.peer_urls:
