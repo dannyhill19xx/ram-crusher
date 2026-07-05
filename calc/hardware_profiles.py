@@ -24,8 +24,17 @@ PROFILES = {
                Tier("ram",  80 * GB,  64 * GiB),
                Tier("nvme", 6 * GB,   2000 * GiB))),
     # CPU-only server: DDR5 multi-channel ~ 100 GB/s; big RAM; NVMe.
+    # DEPLOY NOTE (NUMA): on MULTI-SOCKET servers the ~100 GB/s figure holds only
+    # with NUMA locality. Cross-socket memory access can roughly halve effective
+    # bandwidth and add latency — the dominant cost for our bandwidth-bound decode.
+    # In production: pin threads AND allocations to one NUMA node
+    #   numactl --cpunodebind=0 --membind=0 <server>   (or first-touch + thread affinity),
+    # keep model weights + KV replicated/partitioned per node, and never let a
+    # request's hot set straddle sockets. Off-heap/native buffers are the app's
+    # responsibility here (the JVM's NUMA GC does not cover MemorySegment memory).
+    # Single-socket boxes (incl. our measured cheap_laptop) are unaffected.
     "cpu_only": HardwareProfile(
-        name="CPU-only server (DDR5)", compute="cpu",
+        name="CPU-only server (DDR5, NUMA-local)", compute="cpu",
         tiers=(Tier("ram",  100 * GB, 256 * GiB),
                Tier("nvme", 6 * GB,   4000 * GiB))),
     # Apple-Silicon-style unified memory: one pool, high bandwidth, shared CPU/GPU.
