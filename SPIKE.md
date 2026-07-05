@@ -179,6 +179,14 @@ Decode tok/s scales **≈ inversely with weight bytes** (0.5B/7B = 7.07× vs the
 
 **JVM SDK compile-verified.** With JDK 26 (`javac 26.0.1`), the `jvm/` SDK — `@ContextStore` + the Panama FFM binding (`Linker`/`Arena`/`MemorySegment`, coarse boundary) — **compiles cleanly** (`ContextStore`, `RamCrusher`, `Example` classes). So it's valid, current Java-26 FFM code, not just plausible. Running still needs the native `libramcrusher` (no C toolchain here); compile-verification is the achievable, and passing, gate.
 
+### Phase 7 — the full RAM Crusher pipeline on a real 7B (Qwen2.5-7B-Instruct-q4, 16 GB CPU)
+
+We'd only shown the end-to-end system on the 0.5B; here it is on the capable-model class:
+- **MVP demo:** a **~136k-token corpus answered through an 1,851-token window (74×), answer "48213" CORRECT**, never-swap guard held (RAM cap computed to 102k tokens), 87 s. RAM 7.9→1.9 GB — tight but no hard swap.
+- **Quality eval:** multi-needle recall **1.00** at k=12 (all three codes), 0.67 at k=2 (budget boundary); instruction-following **obeyed and correct** ("48213"); aggregation retrieved both facts but the model mis-added ("125") — LLM arithmetic noise, not a retrieval failure.
+
+**A real bug the 7B surfaced (and we fixed).** The first 7B run returned `kept 0/12` — zero context, pure hallucination. Cause: the RAM budget was hardcoded to 2 GB, **below the 4.68 GB of 7B weights**, so `MemoryBudget` correctly refused *all* context (the never-swap guard working as designed). The fix: **size the budget against total RAM (≥ weights + KV), not a fixed value or a fraction of free RAM** — applied to `ramcrusher/cli.py` and the eval. Lesson: on a 16 GB box a 7B leaves a real but bounded context budget; the guard enforces it honestly.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

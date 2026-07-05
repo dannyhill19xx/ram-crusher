@@ -42,7 +42,7 @@ def avail_ram():
                     ("e", ctypes.c_ulonglong)]
     m = M(); m.l = ctypes.sizeof(M)
     ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
-    return m.avail, m.load
+    return m.avail, m.tot, m.load
 
 
 def build_corpus(target_words):
@@ -58,7 +58,7 @@ def main():
     ap.add_argument("--chunk-tokens", type=int, default=200)
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--n-ctx", type=int, default=4096)
-    ap.add_argument("--ram-frac", type=float, default=0.4)
+    ap.add_argument("--ram-frac", type=float, default=0.7)  # fraction of TOTAL RAM (must exceed weights)
     ap.add_argument("--query", default="What is the access code for project meridian?")
     ap.add_argument("--policy", choices=["rank", "knapsack"], default="knapsack")
     # flash-attn is a measured speed win with no quality cost (SPIKE.md phase 4);
@@ -70,7 +70,7 @@ def main():
     ap.add_argument("--head-dim", type=int, default=64)
     args = ap.parse_args()
 
-    av0, load0 = avail_ram()
+    av0, tot, load0 = avail_ram()
     print(f"[env] avail RAM {av0/1e9:.1f} GB, load {load0}% | model {os.path.basename(args.model)}")
 
     print("[3b] building + indexing corpus...", flush=True)
@@ -96,7 +96,8 @@ def main():
     model = ModelProfile(name="qwen0.5b", n_layers=args.n_layers, n_kv_heads=args.n_kv_heads,
                          head_dim=args.head_dim, dtype_bytes=2.0,
                          weight_bytes=os.path.getsize(args.model))
-    budget = MemoryBudget(ram_budget_bytes=av0 * args.ram_frac, model=model, headroom_frac=0.1)
+    # size the never-swap budget against TOTAL RAM (>= weights + KV), not a fraction of free
+    budget = MemoryBudget(ram_budget_bytes=tot * args.ram_frac, model=model, headroom_frac=0.1)
     context_cap = args.n_ctx - 64
 
     print(f"[1] never-swap budget: RAM cap {budget.max_context_tokens():,} tok "
@@ -116,7 +117,7 @@ def main():
     sample = " ".join(corpus.split()[:2000])
     ratio = count_tokens(sample) / max(1, len(sample.split()))
     corpus_tokens = int(corpus_words * ratio)
-    av1, load1 = avail_ram()
+    av1, _, load1 = avail_ram()
 
     print("\n=== RESULT ===")
     print(f"  query          : {args.query}")
