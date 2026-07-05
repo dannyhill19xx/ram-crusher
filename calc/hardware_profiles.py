@@ -33,4 +33,11 @@ PROFILES = {
         name="Unified memory (Apple-Silicon-class)", compute="gpu",
         tiers=(Tier("unified", 400 * GB, 128 * GiB),
                Tier("nvme",    6 * GB,   2000 * GiB))),
+    # Cheap laptop-class box, MEASURED in the method-C spike (SPIKE.md, 2026-07-05):
+    # weight-read effective bandwidth ~28 GB/s (lower bound), 16 GB RAM, NVMe.
+    # The real cliff on such a box is RAM->swap, hit far before RAM->NVMe.
+    "cheap_laptop": HardwareProfile(
+        name="Cheap laptop (measured, 16 GB, no GPU)", compute="cpu",
+        tiers=(Tier("ram",  28 * GB, 16 * GiB),
+               Tier("nvme", 6 * GB,  128 * GiB))),
 }

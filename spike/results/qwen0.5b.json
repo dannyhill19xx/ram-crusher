@@ -1,0 +1,42 @@
+{
+  "label": "qwen0.5b",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "threads": 8,
+  "gen": 48,
+  "recurrent": false,
+  "n_layers": 24,
+  "n_kv_heads": 2,
+  "head_dim": 64,
+  "kv_dtype_bytes": 2.0,
+  "weight_file_bytes": 491400032,
+  "rows": [
+    {
+      "ctx": 512,
+      "prefill_tps": 168.92289253861946,
+      "decode_tps": 53.037642581899284,
+      "t_decode_s": 0.018854533333675743,
+      "kv_bytes": 6291456.0
+    },
+    {
+      "ctx": 2048,
+      "prefill_tps": 152.2269924474796,
+      "decode_tps": 41.965661072543774,
+      "t_decode_s": 0.023829006250404444,
+      "kv_bytes": 25165824.0
+    },
+    {
+      "ctx": 8192,
+      "prefill_tps": 96.66173471955038,
+      "decode_tps": 23.632700567921553,
+      "t_decode_s": 0.04231424999973873,
+      "kv_bytes": 100663296.0
+    },
+    {
+      "ctx": 16384,
+      "prefill_tps": 64.708504077941,
+      "decode_tps": 16.24660395203234,
+      "t_decode_s": 0.06155132500013375,
+      "kv_bytes": 201326592.0
+    }
+  ]
+}
