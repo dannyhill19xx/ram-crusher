@@ -150,6 +150,21 @@ Two naive assumptions **falsified**: (1) *fewer KV bytes ⇒ faster* — false o
 
 ---
 
+### Phase 5 — realistic quality under compression (`spike/quality_eval.py`)
+
+Single-needle NIAH (phase 3) is the easy case. The real risk ("The Pitfalls of KV Cache Compression", arXiv:2510.00231) is *multi-fact*, *instruction-following*, and *aggregation* tasks. Run through the engine on the real 0.5B, generous (k=12) vs tight (k=2) retrieval budget:
+
+| probe | generous (k=12) | tight (k=2) |
+|---|---|---|
+| **multi-needle recall** (3 codes) | **1.00** (lists all three) | **0.67** — drops a fact *and* confabulates (emits another code's value) |
+| **instruction-following** ("only the number") | **obeyed** | **obeyed** |
+| **aggregation** ("add code A + code B") | ✅ `100 + 250 = 350` | — |
+
+**Findings (honest map of where "less but smarter" holds):**
+- **Aggregation and multi-hop work** — retrieval brings both facts, the model combines them.
+- **The genuine compression boundary is multi-fact recall under a tight budget:** at k=2 the [2] selection drops a needed chunk → recall falls to 0.67 *and* induces a confabulation (mixing codes). Actionable: the budget/`k` must be sized to hold *all* query-relevant facts; over-aggressive compression on multi-fact queries is where quality breaks. This is a real, measured limit — not hidden.
+- **Instruction-following surfaced a bug, not a limit.** It first appeared to *fail* (rambling) — but the instruction was in the system prompt (never dropped by retrieval). An experiment (stronger phrasings) traced it to the **harness using raw `create_completion` (no chat template)**; switching to `create_chat_completion` makes the 0.5B obey perfectly at every budget. Fixed in `ramcrusher/cli.py` and the eval. The lesson: on instruct models, RAM Crusher's generate path **must apply the model's chat template** — a formatting fix, uncovered only by testing beyond single needles.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

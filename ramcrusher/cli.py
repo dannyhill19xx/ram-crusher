@@ -87,8 +87,11 @@ def main():
     count_tokens = lambda s: len(llm.tokenize(s.encode(), add_bos=False))
 
     def generate(prompt):
-        r = llm.create_completion(prompt=prompt, max_tokens=16, temperature=0.0, stop=["\n"])
-        return r["choices"][0]["text"].strip()
+        # Use the model's CHAT TEMPLATE (not raw completion): instruct models need it
+        # to obey instructions; raw completion makes them ramble (SPIKE.md phase 5).
+        r = llm.create_chat_completion(messages=[{"role": "user", "content": prompt}],
+                                       max_tokens=32, temperature=0.0)
+        return r["choices"][0]["message"]["content"].strip()
 
     model = ModelProfile(name="qwen0.5b", n_layers=args.n_layers, n_kv_heads=args.n_kv_heads,
                          head_dim=args.head_dim, dtype_bytes=2.0,
