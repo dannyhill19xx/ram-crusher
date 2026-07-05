@@ -165,6 +165,20 @@ Single-needle NIAH (phase 3) is the easy case. The real risk ("The Pitfalls of K
 - **The genuine compression boundary is multi-fact recall under a tight budget:** at k=2 the [2] selection drops a needed chunk → recall falls to 0.67 *and* induces a confabulation (mixing codes). Actionable: the budget/`k` must be sized to hold *all* query-relevant facts; over-aggressive compression on multi-fact queries is where quality breaks. This is a real, measured limit — not hidden.
 - **Instruction-following surfaced a bug, not a limit.** It first appeared to *fail* (rambling) — but the instruction was in the system prompt (never dropped by retrieval). An experiment (stronger phrasings) traced it to the **harness using raw `create_completion` (no chat template)**; switching to `create_chat_completion` makes the 0.5B obey perfectly at every budget. Fixed in `ramcrusher/cli.py` and the eval. The lesson: on instruct models, RAM Crusher's generate path **must apply the model's chat template** — a formatting fix, uncovered only by testing beyond single needles.
 
+### Phase 6 — scale validation (0.5B → 3B → 7B) + JVM compile
+
+**The memory-bound law holds at 9.5× model size** (`spike/scale_3b.py`, real GGUFs, flash-attn, short-context decode):
+
+| model | weight | decode tok/s | effective bandwidth |
+|---|---|---|---|
+| 0.5B-q4 | 491 MB | 47.7 | 23.4 GB/s |
+| 3B-q4 | 2105 MB | 16.4 | 34.5 GB/s |
+| 7B-q4 | 4683 MB | 6.75 | 31.6 GB/s |
+
+Decode tok/s scales **≈ inversely with weight bytes** (0.5B/7B = 7.07× vs the 9.53× weight ratio), and **effective bandwidth is consistent** — 3B and 7B agree within 9 % (34.5 vs 31.6 GB/s); the 0.5B reads lower (23.4) because fixed per-token overhead is a larger fraction at tiny size. Notably the **7B did not swap-collapse** on the 16 GB box (its 31.6 GB/s matches the 3B), so it's a clean reading. **This validates the calc model's core assumption at real scale** — the 7B/70B extrapolations in FEASIBILITY rest on a law now confirmed empirically to 7B.
+
+**JVM SDK compile-verified.** With JDK 26 (`javac 26.0.1`), the `jvm/` SDK — `@ContextStore` + the Panama FFM binding (`Linker`/`Arena`/`MemorySegment`, coarse boundary) — **compiles cleanly** (`ContextStore`, `RamCrusher`, `Example` classes). So it's valid, current Java-26 FFM code, not just plausible. Running still needs the native `libramcrusher` (no C toolchain here); compile-verification is the achievable, and passing, gate.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

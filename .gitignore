@@ -9,3 +9,4 @@ models/
 spike/results/*.json
 spike/*.log
 *.stackdump
+jvm/out/
