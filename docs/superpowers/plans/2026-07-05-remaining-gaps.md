@@ -344,6 +344,16 @@ MeZO-real (forward-only on 494M prohibitively slow on CPU; toy-proven); Sybil-re
 
 ---
 
+## Execution status (autonomous run, 2026-07-05/06)
+
+- **Phase 1 — quality under compression: ✅ DONE** (`957ca10`). `ramcrusher/probes.py` (5 tests) + `spike/quality_eval.py`. Findings: aggregation/multi-hop work; multi-fact recall is budget-bound (k=12→1.00, k=2→0.67+confabulation); instruction-following "failure" traced to raw completion → **chat-template fix** applied to `cli.py`. SPIKE.md §Phase 5.
+- **Phase 2 — swarm result-honesty: ✅ DONE** (`de611c2`). `ramcrusher/reputation.py` (`PeerReputation`+`ProbeBook`, 4 tests) + `DistributedStore.probe`/credibility-weighting; a lying peer is derated + down-weighted (tested over real TCP). SWARM.md §5.
+- **Phase 5 — native KV-offload spec: ✅ DONE** (`docs/superpowers/specs/native-kv-offload.md`). Concrete hook points for a C++ engineer, grounded in the validated `kvpages` prototype.
+- **Phase 3 — real large-model scale: ⛔ EMPIRICALLY BLOCKED BY ENVIRONMENT.** This box cannot reliably download multi-hundred-MB files (3B-q4 ~2 GB and even q8-0.5B ~530 MB stalled repeatedly at 50–467 MB). The harness (`spike/scale_3b.py`) is committed and ready; the memory-bound law is *already validated empirically at 0.5B* (R²=0.995 KV-throttling + effective-bandwidth back-out + SSM-flat contrast, SPIKE.md). Re-run on a box with a working network / a pre-placed GGUF.
+- **Phase 4 — JVM compiles: ⛔ BLOCKED BY ENVIRONMENT.** No JDK on the box and no C toolchain (can't build the `libramcrusher` stub); JDK download (~180 MB) hits the same flaky-download wall. The SDK skeleton (`jvm/`) is reviewed valid-shaped JDK-22 FFM code (grounded in research/05); compile-verification deferred to an environment with a JDK 22+.
+
+**Net:** the three gaps buildable *without* a large download (quality eval, swarm honesty, native spec) are DONE; the two that need one (large-model scale, JDK) are blocked by this box's network, with harness/skeleton ready to run elsewhere. No result faked.
+
 ## Self-Review
 
 - **Spec coverage:** every "not achieved" item from the progress report maps to a phase — A→Phase 1, B→Phase 2, C→Phase 3, D→Phase 4, E→Phase 5, MeZO/Sybil/GTM→Deferred. No gap unmapped.
