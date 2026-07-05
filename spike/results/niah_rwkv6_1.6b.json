@@ -1,0 +1,112 @@
+{
+  "label": "rwkv6_1.6b",
+  "model": "rwkv-6-world-1.6b-Q4_K.gguf",
+  "answer": "48213",
+  "cells": [
+    {
+      "ctx": 1024,
+      "depth": 0.0,
+      "actual_tokens": 1019,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.25,
+      "actual_tokens": 1018,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.5,
+      "actual_tokens": 1019,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.75,
+      "actual_tokens": 1018,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 1024,
+      "depth": 1.0,
+      "actual_tokens": 1018,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.0,
+      "actual_tokens": 4096,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.25,
+      "actual_tokens": 4096,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.5,
+      "actual_tokens": 4096,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.75,
+      "actual_tokens": 4096,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 4096,
+      "depth": 1.0,
+      "actual_tokens": 4095,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.0,
+      "actual_tokens": 8191,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.25,
+      "actual_tokens": 8191,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.5,
+      "actual_tokens": 8192,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.75,
+      "actual_tokens": 8191,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    },
+    {
+      "ctx": 8192,
+      "depth": 1.0,
+      "actual_tokens": 8190,
+      "ok": false,
+      "answer": "The secret vault access code for Project"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 **Does real CPU-only inference behave the way the `calc/` model predicts — and is memoryless-state actually flat across context?**
 
-- **Date:** 2026-07-05 · **Status:** phase-1 complete (validation + calibration). Quality/offload/JVM increments deferred — see [§7](#7-what-this-does-not-establish).
+- **Date:** 2026-07-05 · **Status:** phases 1–2 complete (speed validation + calibration + NIAH quality). Offload/JVM increments deferred — see [§8](#8-what-this-does-not-establish).
 - **Follows:** [FEASIBILITY.md §9](FEASIBILITY.md) (recommended next spike). Harness: [spike/bench.py](spike/bench.py), [spike/analyze.py](spike/analyze.py).
 
 ---
@@ -15,6 +15,8 @@ On a real cheap CPU-only box, the two predictions that gate the whole thesis bot
 2. **Memoryless (RWKV-6) decode is flat across context** — 25.5→22.4 tok/s over 512→8192 (−12%), with **zero KV growth**, *despite the RWKV model being 3× larger* than the dense one. The two curves **cross near ~8K tokens**; beyond that the memoryless model wins absolute throughput — exactly the calc prediction.
 
 A third, unplanned finding proved just as important: **memory pressure is the dominant failure mode on cheap hardware.** An early RWKV run showed 1.9 tok/s; it was 100% swapping (RAM at 94%, 1.0 GB free). With RAM freed the *same* run gave **24 tok/s — a 12× swing**. Models that don't grow a KV cache avoid triggering swap, which on a 16 GB box is the difference between usable and unusable.
+
+A fourth finding, from the quality probe (phase 2): the two architectures sit on **opposite corners of a speed↔recall tradeoff**. The dense model kept **100%** needle-in-a-haystack accuracy at ≤8K (paying only in speed), while the memoryless RWKV model's recall **collapsed with context — 40% at 1K (ends only), 0% at ≥4K** (paying for its flat speed in exact recall). Neither is free — which is exactly why the answer is a hybrid.
 
 ---
 
@@ -92,11 +94,41 @@ The measured box is far slower than the study's abstract `cpu_only` (100 GB/s DD
 
 ---
 
-## 6. Why this matters for the product thesis
+## 6. Phase 2 — Quality: needle-in-a-haystack (the speed↔recall tradeoff)
+
+Same box, same two models. A single "needle" fact (a secret code) is inserted at 5 depths (0/25/50/75/100 %) into filler haystacks of 1024/4096/8192 tokens; the model must return the code (greedy, temperature 0). Accuracy = exact-match of the code in the output. Harness: [spike/niah.py](spike/niah.py).
+
+**Results — accuracy (mean over 5 needle depths):**
+
+| ctx | dense Qwen2.5-0.5B | RWKV-6-1.6B (memoryless) |
+|---|---|---|
+| 1024 | **100%** (5/5) | 40% (2/5 — only the two ends) |
+| 4096 | **100%** (5/5) | 0% |
+| 8192 | **100%** (5/5) | 0% |
+| overall | **100% (15/15)** | **13% (2/15)** |
+
+**Findings:**
+
+- **F4 — the dense attention model has perfect recall at ≤8K, but pays in speed.** 100% at every length and position. This is *not* a refutation of context rot: ≤8K is well inside Qwen-0.5B's 32K native window, and the literature's degradation appears near the *advertised* limit (RULER/NoLiMa). Here the cost of longer context is **throughput (53→24 tok/s), not accuracy**.
+- **F5 — the memoryless model pays for its flat speed in recall, and it degrades with context.** RWKV drops to 40% at 1K and 0% at ≥4K. At 1K it retrieves the needle only at the **very start and very end**, losing the **middle** — a textbook "lost in the middle" signature — and by 4K it can no longer produce the value (it echoes the needle's sentence stem but not the number: lossy-state behaviour). Direct on-hardware support for the "Repeat After Me" recall-ceiling caveat behind [FEASIBILITY.md §4](FEASIBILITY.md).
+- **Honest confound.** RWKV-6-World-1.6B is a lightly instruction-tuned base model, so *some* of the failure is weak instruction-following, not purely the memoryless architecture. The result is **strongly suggestive and literature-consistent, not a controlled proof**; a fair test needs a size- and instruct-matched pair (see [§9](#9-next-increment)).
+
+**Synthesis — neither architecture is free (the whole point):**
+
+| | speed as N grows | recall as N grows |
+|---|---|---|
+| Dense (attention) | ↓ falls (53→24 tok/s) | flat-high (100% @ ≤8K) |
+| RWKV (memoryless) | flat (~24 tok/s) | ↓ collapses (40%→0%) |
+
+The two architectures occupy **opposite corners of a speed↔recall tradeoff**, measured on the same cheap box. This is precisely why [FEASIBILITY.md §4](FEASIBILITY.md) concluded the answer is a **hybrid** — a bounded-state/memoryless core for cheap flat-speed long-horizon decode, plus an attention or retrieval channel (or external grounding) to restore exact recall. The spike now *empirically motivates* that recommendation instead of merely arguing it.
+
+---
+
+## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.
 
-## 7. What this does NOT establish (honest limits)
+## 8. What this does NOT establish (honest limits)
 
 - **Tiny models only** (0.5B / 1.6B) and **N ≤ 16K**, not 1M — bounded by 16 GB RAM. The *shape* is validated; extrapolation to 1M is still model-based.
 - **No quality measurement.** RULER / NoLiMa / IFEval-under-compression (FEASIBILITY §9 step 3) not run — this spike is throughput/scaling only. The context-rot and eviction-quality claims remain literature-backed, not locally reproduced.
@@ -105,14 +137,14 @@ The spike confirms the reframed verdict from FEASIBILITY.md with hardware eviden
 - **Size-mismatched** dense (0.5B) vs RWKV (1.6B) — the flat-vs-declining *shape* is size-independent, but absolute crossover would shift with matched sizes.
 - Absolute tok/s reflect one weak 8-core box; a normal desktop would be several× faster (shape unchanged).
 
-## 8. Next increment
+## 9. Next increment
 
 1. Size-matched dense-vs-RWKV (e.g. dense-1.5B vs RWKV-1.6B) to pin the crossover.
-2. Quality gate: RULER/NoLiMa on the dense model vs a KV-eviction (StreamingLLM/H2O-style) config — does throughput gain cost accuracy?
+2. NIAH done (phase 2); next: size- and instruct-matched dense-vs-RWKV pair, plus RULER/NoLiMa and a KV-eviction (StreamingLLM/H2O) config — does throughput gain cost accuracy, and does a hybrid recover RWKV's recall?
 3. Prototype top-k KV block offload to NVMe and measure decode tok/s + quality at 128K on ≥64 GB hardware.
 4. JVM: FFM `advance-N-tokens` downcall vs pure-native, to validate the coarse-boundary assumption (FEASIBILITY §6).
 
-## 9. Reproduce
+## 10. Reproduce
 
 ```
 pip install -r requirements.txt          # llama-cpp-python already provides the runtime
