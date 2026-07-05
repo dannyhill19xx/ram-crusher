@@ -1,0 +1,83 @@
+# RAM Crusher — Progress & Evidence
+
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 93 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+
+---
+
+## 1. The problem & the honest verdict
+
+Long-context LLM work fails for two independent reasons: **capacity** (the KV cache grows past RAM) and **context rot** (quality sags even when the context fits). Our thesis: attack both with *relevance* — don't keep everything hot; keep what matters. Not "faster tokens" — **more useful context per gigabyte**.
+
+**Verdict (from the feasibility study, [FEASIBILITY.md](FEASIBILITY.md)):** fitting huge context on a cheap box is *solved* for batch work; **interactive, high-quality long context on a cheap CPU is the real gap — and the opportunity.** The "virtual memory for LLM" metaphor is already taken (vLLM PagedAttention, MemGPT); the defensible wedge is **CPU-primary / GPU-optional, single-node, KV/token-aware**, tuned for **memory bandwidth, not FLOPs**.
+
+## 2. The architecture — one principle, four layers
+
+Three research families composed as four layers ([ARCHITECTURE.md](ARCHITECTURE.md)):
+
+```
+[3b] Semantic store   corpus -> chunks -> retrieval      (the long-term "disk")
+[3a] Compute core     hybrid SSM + thin attention        (cheap flat-speed flow)
+[2]  Relevance policy  which units to keep hot / budget  (query-aware selection)
+[1]  Tiered store      RAM<->NVMe, reuse, never-swap      (virtual memory)
+```
+
+**One principle — "move fewer bytes, keep the hot set local, never exceed the budget" — validated on all four tiers** (VRAM→RAM→NVMe→network) *and* extended to training.
+
+## 3. Evidence (all measured)
+
+### Physics / model ([calc/](calc/), 20 tests)
+- Decode is **memory-bound**: tok/s ≈ bandwidth / bytes-moved-per-token. The model computes KV size, tier placement, and the tok/s ceiling per (model, hardware, N, sparsity).
+- **Validated to 9.5× scale** (0.5B→3B→7B, real GGUFs): decode tok/s scales ≈ inversely with weight bytes (47.7 → 16.4 → 6.75 tok/s); effective bandwidth consistent (23 / 34 / 32 GB/s). The 7B/70B extrapolations rest on an empirically-confirmed law.
+
+### Inference on a cheap CPU ([SPIKE.md](SPIKE.md))
+- **Dense decode collapses with context** (53→16 tok/s, 512→16384; time-per-token linear, R²=0.995). **Memoryless (RWKV) stays flat** (~24 tok/s) — but its **recall collapses** (NIAH 0% at ≥4K) where dense holds 100%. → the speed↔recall tradeoff, measured; the answer is a **hybrid** (trained to 100% recall on associative-recall at toy scale).
+- **Swap is the real cliff** on cheap hardware: an accidental swap made a run 12× slower (1.9 vs 24 tok/s). Memoryless models avoid triggering it.
+- **flash-attention: +14–25% decode, no quality cost** (default on). **KV-quantization is a memory knob, not speed** on CPU (dequant cost > bandwidth saving; q4-KV hurt recall).
+- **Query-aware KV-page selection** (Quest/InfLLM prototype, [kvpages.py](ramcrusher/kvpages.py)): full-attention quality (cos **1.000**) touching **1/32 of tokens / 16× fewer bytes**; naive recent/random selection misses (cos ~0.3). Works over **disk-offloaded** pages.
+- **The system, end-to-end:** a corpus **122× (0.5B) / 74× (7B)** the working window answered **correctly, no swap**. RAG-through-engine needle recall **100%** at up to 113× compression (vs raw model 0% at ≥4K).
+- **Quality under compression (the honest map, on the 7B):** aggregation & multi-hop work; multi-fact recall is **budget-bound** (100% at generous k, 67%+confabulation at tight k); instruction-following works **once the chat template is used** (a bug we found and fixed). The genuine limit: too-tight a budget drops/​confuses multi-fact answers — enforce enough budget for the query's fact count.
+
+### Distributed swarm ([SWARM.md](SWARM.md))
+The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
+- **Placement:** consistent-hash ring, ~1/N keys rehomed under churn.
+- **Transport:** real HTTP peers + fan-out; a **multi-process demo** answers over real TCP.
+- **Resilience:** shard replication + re-routing — R=2 survives a node death (tested; a chaos demo kills a replica mid-run and still answers correctly).
+- **Trust:** HMAC-signed content rejects forgeries; **spot-check probes + reputation** derate a lying peer and down-weight its content.
+- **Network-aware selection:** relevance-per-RTT (fetch only what's worth the round-trip).
+- **Distributed training (DiLoCo):** rare sync matched frequent-sync accuracy at **25× less communication**; real 494M converged with only **~16.5 MB** of adapter deltas crossing the wire vs a 2 GB base.
+
+### Training on cheap hardware ([TRAINING.md](TRAINING.md))
+- From-scratch full-size training is **impossible by physics** (~years on one CPU; measured ~300 GFLOP/s ceiling). **Virtual threads / containers / batching don't add FLOP/s** — they only reach the ceiling (measured: throughput saturates at physical cores).
+- The achievable path is **adaptation**: **real 0.5B LoRA on CPU** (0.11% trainable, loss 2.56→0.04, learned a new fact); **MeZO forward-only** training (no gradients → training memory = inference memory).
+- Synthesis: **"RAM Crusher for training"** — tier optimizer state to NVMe with prefetch overlap (measured), and DiLoCo across nodes.
+
+### Delivery layer ([jvm/](jvm/))
+- `@ContextStore` + Panama FFM binding over a native core; **compiles cleanly on JDK 26** (`javac 26.0.1`). Valid, current Java-26 FFM code.
+
+## 4. Honest limits (what is NOT done)
+
+- **Maturity: TRL ~3–4** (proof-of-concept / component validation) — *not* a shippable product.
+- **Native attention-kernel core** (the true v1 hot path inside llama.cpp) — design spec only ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)); needs a C/CUDA build.
+- **Hybrid** proven at toy scale only; **3B/7B LoRA** not run (needs HF weights + RAM beyond 16 GB); **MeZO** at real scale is prohibitively slow on CPU.
+- **JVM SDK compiles but doesn't run** (no native `libramcrusher` — no C toolchain here).
+- **Swarm:** WAN/TLS/NAT and **Sybil-resistance** are unsolved (open research); trust is reactive.
+- No users, no head-to-head prod benchmark vs vLLM/LMCache, no GTM.
+
+## 5. Maturity & roadmap (TRL 4 → 7)
+
+1. **Native v1 hot path** — implement the validated `kvpages` top-k selection inside a llama.cpp fork (spec ready) → real interactive long-context on cheap hardware.
+2. **Quality at scale** — RULER/NoLiMa/agentic evals on 7B+ through the engine; ship the "rot-aware" budget controller.
+3. **Hybrid core** — SSM + retrieval heads at real scale to close the speed↔recall tradeoff.
+4. **Swarm hardening** — TLS/NAT, Sybil-resistance, a real 2-machine deployment.
+5. **JVM SDK over the native core** — end-to-end `@ContextStore` on real hardware; then other-language bindings.
+
+## 6. Reproduce
+
+```bash
+pip install -r requirements.txt
+python -m pytest -q                 # 93 tests
+python -m calc.cli                  # feasibility model + roofline figures
+# demos need a GGUF (see README): python -m ramcrusher.cli ; python -m spike.quality_eval <model>
+```
+
+Full doc set: [README](README.md) · [FEASIBILITY](FEASIBILITY.md) · [ARCHITECTURE](ARCHITECTURE.md) · [SPIKE](SPIKE.md) · [TRAINING](TRAINING.md) · [SWARM](SWARM.md).

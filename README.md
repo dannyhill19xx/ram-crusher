@@ -56,6 +56,8 @@ python -m ramcrusher.cli                  # answer a 200k-token corpus through a
 # Training experiments additionally need: pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
+**Progress synthesis:** [PROGRESS.md](PROGRESS.md) — the whole journey with every measured number, honest limits, and the TRL 4→7 roadmap.
+
 ## Status & honesty
 
 Research prototype (53 tests green). The `calc` model, the `ramcrusher` MVP + query-aware policy [2], and the tiered-offload overlap primitive are built and tested; **v1's KV-page offload over NVMe and the JVM/Panama layer are native-core work not yet done**; v2's hybrid is demonstrated only at toy scale; full-size from-scratch CPU training is out of scope by physics. Numbers come from one modest box — the *shapes* generalize, the *constants* are per-machine.
