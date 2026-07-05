@@ -87,6 +87,8 @@ AFTER : "The access code is 48213."   (LEARNED)
 
 Real-scale parameter-efficient adaptation runs on cheap CPU hardware. Honest finding: an *unseen paraphrase* produced a wrong code ("...78632") — 5 examples overfit the trained phrasings without generalizing the fact; that needs more/diverse data, not more compute. The method (adapt a real pretrained model via ~0.1 % of params on CPU) is validated; data, not hardware, is the next bottleneck.
 
+**Distributed at real scale — DiLoCo on the 494M (`spike/diloco_real.py`).** Two nodes fine-tune LoRA on their own data shard of one *shared frozen* base (memory-safe: no second model copy) and average adapters each round. It visibly converged over 4 sync rounds — base didn't know → `"...123456"` → `"The access code is 48213."` — with only **~16.5 MB of adapter deltas** crossing the wire vs shipping the ~2 GB base. So the swarm×training path (rare-sync distributed adaptation, TRAINING.md §4 / SWARM.md) holds at real scale on CPU. (Real-scale **MeZO** is deferred: forward-only zeroth-order on 494M needs far more forward passes than backprop and is prohibitively slow on CPU; the mechanism is proven at toy scale in §3d.)
+
 ### 3d. MeZO forward-only training on CPU (`spike/mezo_cpu.py`)
 Trained the toy attention model on recall using **only forward passes** (two per step; the gradient is a scalar directional estimate, and the perturbation `z` is regenerated from a stored seed — so no full-model gradient is ever materialized):
 
