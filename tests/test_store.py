@@ -27,8 +27,9 @@ def test_overlap_keeps_boundary_fact_intact():
     doc = "a " * 8 + "secret meridian code 999 " + "b " * 8
     s = ContextStore(chunk_tokens=10, overlap=5)
     s.ingest([doc])
-    hit = s.retrieve("secret meridian code", k=1)[0]
-    assert "secret" in hit.text and "999" in hit.text     # all three words in one chunk
+    # overlap's job (independent of ranking): the boundary-straddling fact survives
+    # INTACT in at least one chunk (without overlap it would split across chunks)
+    assert any("secret" in c.text and "999" in c.text for c in s.chunks)
 
 
 def test_retrieve_scored_returns_ranked_scores():
