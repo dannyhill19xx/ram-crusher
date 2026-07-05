@@ -58,7 +58,9 @@ class Engine:
         priority = list(priority_context or [])
         reserve = count(self.system_prompt) + count(query) + sum(count(p) for p in priority)
         scored = self.store.retrieve_scored(query, k=self.k)
-        candidates = [Candidate(text=c.text, tokens=count(c.text), score=s) for c, s in scored]
+        candidates = [Candidate(text=c.text, tokens=count(c.text), score=s,
+                                fetch_cost=getattr(c, "fetch_cost", 0.0))   # 0 for local chunks
+                      for c, s in scored]
         sel = self.policy.select(candidates, budget=max(0, budget_tokens - reserve))
         prompt = assemble(self.system_prompt, priority, [c.text for c in sel.kept], query)
         text = self.generate(prompt)

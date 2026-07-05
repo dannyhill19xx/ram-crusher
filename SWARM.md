@@ -38,7 +38,7 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 
 - **`MemoryBudget` → network-tier budget/guard.** The never-swap directive (F3) generalizes: *never block on a network fetch you could have prefetched, and never fetch what selection rejects.* `weights + KV + (adapters) + (remote working set) ≤ budget`, with the network tier the last resort.
 - **`prefetch_iter` → prefetch-over-network.** Measured (`spike/swarm_sim.py`): the same primitive hides network latency behind compute — **1.43× here vs 1.24× for NVMe**, because a network fetch is *pure wait* (releases the core, no memory-bandwidth contention) whereas an NVMe read fought the matmul for the memory bus. Overlap works *better* the more expensive/latency-bound the tier — a happy property for the swarm.
-- **[2] policy → network-aware admission.** Extend `KnapsackPolicy` with a per-item network cost so it maximizes relevance per *round-trip*, not just per token.
+- **[2] policy → network-aware admission (✅ built + tested).** `Candidate.fetch_cost` + `KnapsackPolicy(net_budget, net_weight)` maximize relevance per *effective cost* (`tokens + net_weight·fetch_cost`) under both a token budget and a network budget: at equal relevance a **local** item outranks a **remote** one (no needless RTT), and `net_budget` caps how much is pulled over the wire — while a high-relevance remote item is still fetched when it's worth it. `DistributedStore` tags remote hits with a `fetch_cost` (bytes over the wire); the `Engine` passes it through, so the same policy is network-aware over the swarm and unchanged locally (fetch_cost 0). This is where selection matters most: the network is the priciest tier.
 
 ## 5. Fault tolerance & trust (consumer nodes are unreliable and untrusted)
 
@@ -59,4 +59,5 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 - ✅ **Real transport:** `ramcrusher/net.py` — HTTP `PeerServer` (each holds a corpus shard) + `DistributedStore` fan-out/merge with dead-peer tolerance (4 integration tests over real TCP). `DistributedStore` is a **drop-in for `ContextStore`**, so the same `Engine` + `KnapsackPolicy` run over the swarm unchanged.
 - ✅ **Multi-process demo:** `spike/swarm_demo.py` — 3 peer *processes* over real TCP (needle on one), coordinator fans out, applies [2] under budget, and the real 0.5B model answers CORRECTLY (needle fetched over the network) in ~9 s.
 - ✅ **Replication + failure re-routing:** `ring.replicas` + `place_replicated` + merge dedup + dead-peer skip; tested (R=2 survives one failure, R=1 does not) and demoed (kill a replica mid-run, still answers).
-- ⏭ **Next:** a network-cost term in `KnapsackPolicy` (relevance per RTT); a DiLoCo-style rare-sync LoRA across two nodes; WAN transport (beyond loopback) + encryption/verification for untrusted peers.
+- ✅ **Network-aware selection:** `KnapsackPolicy` with `fetch_cost`/`net_budget` (relevance per RTT); wired through `DistributedStore` + `Engine`.
+- ⏭ **Next:** a DiLoCo-style rare-sync LoRA across two nodes; WAN transport (beyond loopback) + encryption/verification for untrusted peers.
