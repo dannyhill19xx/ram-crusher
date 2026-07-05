@@ -1,0 +1,61 @@
+# RAM Crusher
+
+**A CPU-primary "LLM Memory OS": answer over a corpus far larger than your RAM/context window, on a cheap GPU-less box, without swapping.**
+
+RAM Crusher is a research prototype + feasibility study attacking one problem: making *long, useful* context affordable on commodity hardware, for solo devs and privacy-bound teams — not "faster tokens," but *more useful context per gigabyte*. It was built the scientific way: a quantitative model → hardware measurements → an honest verdict → a layered implementation.
+
+> **Honest verdict (see [FEASIBILITY.md](FEASIBILITY.md)):** fitting huge context on a cheap box is a *solved* problem for batch work; **interactive, high-quality long context on a cheap CPU is the real gap** — and that gap is the opportunity. The "virtual memory for LLM" metaphor is already taken (vLLM PagedAttention, MemGPT); the defensible wedge is **CPU-primary / GPU-optional, single-node, KV/token-aware**, tuned for *memory bandwidth, not FLOPs*.
+
+## The idea in one picture
+
+Three algorithmic families composed as **four layers** (contract: [ARCHITECTURE.md](ARCHITECTURE.md)):
+
+```
+[3b] Semantic store   corpus -> chunks -> retrieval        (the long-term "disk")
+[3a] Compute core     hybrid SSM + thin attention          (cheap flat-speed flow)
+[2]  Relevance/policy  which units to keep hot per budget  (query-aware selection)
+[1]  Tiered store      RAM<->NVMe, reuse, never-swap guard  (virtual memory)
+```
+
+The app "sees" a 500 GB context; the hot path holds only a bounded working set + an O(1) state + a retrievable disk — delivering "context ≫ RAM" *honestly*, not by paging one giant KV cache to SSD (which the study disproves).
+
+## What the evidence says (measured on a real 16 GB, GPU-less box)
+
+- **The bandwidth wall is real and quantified** ([calc/](calc/), 20 tests): decode tok/s ∝ 1/bytes-moved; dense KV growth throttles decode, memoryless state stays flat.
+- **On hardware** ([SPIKE.md](SPIKE.md)): dense decode falls 53→16 tok/s as context grows (linear, R²=0.995); RWKV (memoryless) is flat but its recall collapses; **RAM Crusher answers a ~227k-token corpus through a ~1.8k-token window (122×), correct, no swap**; RAG-through-engine NIAH = 100%. Flash-attention is a clean speed win; KV-quant is a memory (not speed) knob on CPU.
+- **The hybrid thesis, trained locally** ([TRAINING.md](TRAINING.md)): a tiny SSM+attention hybrid hits 100% associative-recall at every length, beating pure attention; LoRA adapts a frozen model via ~1% of params (0.00→0.99); MeZO trains forward-only (memory = inference).
+- **Training reality, honestly**: full-size *from-scratch* training on one CPU is impossible by physics (measured ~300 GFLOP/s ceiling ⇒ ~years); the achievable path is *adaptation* (LoRA/QLoRA/MeZO) + tiered offload with prefetch overlap ("RAM Crusher for training").
+
+## Repository map
+
+| Path | What |
+|---|---|
+| [FEASIBILITY.md](FEASIBILITY.md) | Decision-grade feasibility study (Go/No-Go per regime, 87 cited sources) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Four-layer engineering contract + build order MVP→v1→v2 |
+| [SPIKE.md](SPIKE.md) | On-hardware measurements (speed, quality, flash/KV-quant) |
+| [TRAINING.md](TRAINING.md) | CPU-training walls + solution ladder + "RAM Crusher for training" |
+| `calc/` | Quantitative bandwidth/memory model + roofline (the empirical anchor) |
+| `ramcrusher/` | The MVP+v1 system: store, budget, window, policy, engine, session, tiered offload |
+| `spike/` | Experiments: bench, NIAH, RAG eval, KV-quant, hybrid training, LoRA, MeZO, threads, overlap |
+| `research/` | 5 verified deep-research notes + SOURCES.md + VERIFICATION.md |
+
+## Quickstart
+
+```bash
+pip install -r requirements.txt          # core: matplotlib, pytest
+python -m pytest -q                       # 53 tests
+python -m calc.cli                        # feasibility model table + roofline figures
+
+# Live demo needs a GGUF model + runtime (not committed):
+pip install llama-cpp-python huggingface_hub
+python -c "from huggingface_hub import hf_hub_download as d; d('Qwen/Qwen2.5-0.5B-Instruct-GGUF','qwen2.5-0.5b-instruct-q4_k_m.gguf',local_dir='models')"
+python -m ramcrusher.cli                  # answer a 200k-token corpus through a ~2k window, no swap
+
+# Training experiments additionally need: pip install torch --index-url https://download.pytorch.org/whl/cpu
+```
+
+## Status & honesty
+
+Research prototype (53 tests green). The `calc` model, the `ramcrusher` MVP + query-aware policy [2], and the tiered-offload overlap primitive are built and tested; **v1's KV-page offload over NVMe and the JVM/Panama layer are native-core work not yet done**; v2's hybrid is demonstrated only at toy scale; full-size from-scratch CPU training is out of scope by physics. Numbers come from one modest box — the *shapes* generalize, the *constants* are per-machine.
+
+*Built with a feasibility → spike → design → implement workflow; planning artifacts under `docs/superpowers/`.*
