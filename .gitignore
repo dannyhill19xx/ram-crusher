@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 figures/*.png
 !figures/.gitkeep
+
+models/
+spike/results/*.json
+spike/*.log
