@@ -22,6 +22,12 @@ def _default_count(s):
     return len(s.split())
 
 
+def assemble(system, priority, chunk_texts, query):
+    """Join the window blocks: system + priority(memory) + selected chunks + query."""
+    blocks = [system] + list(priority or []) + list(chunk_texts) + [query]
+    return "\n\n".join(b for b in blocks if b)
+
+
 class WorkingWindow:
     def pack(self, system, retrieved, query, budget_tokens, count_tokens=None, priority=None):
         count = count_tokens or _default_count
@@ -46,7 +52,6 @@ class WorkingWindow:
         kept = len(kept_texts)
         dropped = len(retrieved) - kept
 
-        blocks = [system] + prio_texts + kept_texts + [query]
-        prompt = "\n\n".join(b for b in blocks if b)
+        prompt = assemble(system, prio_texts, kept_texts, query)
         return PackResult(prompt=prompt, used_tokens=count(prompt), kept=kept,
                           dropped=dropped, within_budget=avail >= 0)

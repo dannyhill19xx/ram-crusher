@@ -31,6 +31,17 @@ def test_overlap_keeps_boundary_fact_intact():
     assert "secret" in hit.text and "999" in hit.text     # all three words in one chunk
 
 
+def test_retrieve_scored_returns_ranked_scores():
+    s = ContextStore(chunk_tokens=20)
+    filler = "the harbor exported salt and dried fish to northern provinces. "
+    s.ingest([filler * 100 + " access code for project meridian is 48213. " + filler * 100])
+    scored = s.retrieve_scored("access code project meridian", k=3)
+    assert len(scored) == 3
+    chunk, score = scored[0]
+    assert "48213" in chunk.text and score > 0
+    assert [sc for _, sc in scored] == sorted([sc for _, sc in scored], reverse=True)
+
+
 def test_overlap_must_be_smaller_than_chunk():
     import pytest
     with pytest.raises(ValueError):

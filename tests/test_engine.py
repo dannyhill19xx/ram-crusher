@@ -49,6 +49,16 @@ def test_engine_drops_chunks_when_corpus_exceeds_window():
     assert r.dropped >= 1
 
 
+def test_engine_query_aware_policy_selects_and_answers():
+    from ramcrusher.policy import KnapsackPolicy
+    eng, _ = _engine(max_ctx_words=200)
+    eng.policy = KnapsackPolicy()
+    r = eng.answer("what is the access code for project meridian")
+    assert r.text == "48213"              # needle selected by query-aware policy and answered
+    assert r.kept >= 1
+    assert r.kept + r.dropped == eng.k    # telemetry spans all retrieved candidates
+
+
 def test_engine_context_cap_binds_when_smaller_than_ram_budget():
     # huge RAM budget, but the model's context length is the binding limit
     eng, _ = _engine(max_ctx_words=100000)

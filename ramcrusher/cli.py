@@ -17,6 +17,7 @@ from ramcrusher.store import ContextStore
 from ramcrusher.budget import MemoryBudget
 from ramcrusher.window import WorkingWindow
 from ramcrusher.engine import Engine
+from ramcrusher.policy import GreedyRankPolicy, KnapsackPolicy
 
 FILLER = (
     "the harbor town exported salt and dried fish to the northern provinces . "
@@ -59,6 +60,7 @@ def main():
     ap.add_argument("--n-ctx", type=int, default=4096)
     ap.add_argument("--ram-frac", type=float, default=0.4)
     ap.add_argument("--query", default="What is the access code for project meridian?")
+    ap.add_argument("--policy", choices=["rank", "knapsack"], default="knapsack")
     # Qwen2.5-0.5B architecture (for the KV budget); f16 KV in llama.cpp
     ap.add_argument("--n-layers", type=int, default=24)
     ap.add_argument("--n-kv-heads", type=int, default=2)
@@ -94,8 +96,9 @@ def main():
           f"| model context cap {context_cap:,} tok "
           f"-> effective window {min(budget.max_context_tokens(), context_cap):,} tok")
 
+    policy = KnapsackPolicy() if args.policy == "knapsack" else GreedyRankPolicy()
     eng = Engine(store=store, budget=budget, window=WorkingWindow(), generate=generate,
-                 count_tokens=count_tokens, k=args.k, context_cap=context_cap,
+                 count_tokens=count_tokens, k=args.k, context_cap=context_cap, policy=policy,
                  system_prompt="Answer the question using only the text below. "
                                "Reply with just the code.")
     t = time.perf_counter()
