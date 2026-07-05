@@ -42,7 +42,7 @@ Ordered from "mild" to "extreme," each removing more of the 1b blowup. Cited; th
 4. **Gradient checkpointing** (Chen 2016, arXiv:1604.06174) — recompute activations in backward ⇒ activation memory √-reduced, trading compute for RAM.
 5. **8-bit / paged optimizers** (Dettmers 2021, arXiv:2110.02861) — Adam state in 8-bit, and *paged* to CPU/NVMe to survive spikes.
 6. **GaLore** (Zhao 2024, arXiv:2403.03507) — project gradients to low rank ⇒ full-parameter training at LoRA-like optimizer memory (pre-train a 7 B on a 24 GB card).
-7. ✅-adjacent **MeZO — zeroth-order, forward-only** (Malladi 2023, arXiv:2305.17333) — estimate the gradient from two *forward* passes (perturb ±ε, use the loss difference); **no backprop, no gradients, no activation graph** ⇒ *training memory = inference memory*. The extreme answer: if you can *run* the model, you can *tune* it. (We ran the toy hybrid with backprop; MeZO is the path to tune a model too big to backprop on CPU — flagged as the next experiment.)
+7. ✅ **MeZO — zeroth-order, forward-only** (Malladi 2023, arXiv:2305.17333) — estimate the gradient from two *forward* passes (perturb ±ε, use the loss difference); **no backprop, no gradients, no activation graph** ⇒ *training memory = inference memory*. The extreme answer: if you can *run* the model, you can *tune* it. **Ran on this CPU** (§3d): forward-only training moved accuracy 0.05→0.13 (~2× chance) with zero gradient storage — the mechanism works, though zeroth-order is *slow to converge from scratch*; its documented sweet spot is *few-shot adaptation of a pretrained model*, which is exactly our "adapt not pretrain" regime.
 8. **CPU/NVMe offload of optimizer + gradients** — **ZeRO-Offload / ZeRO-Infinity** (Ren 2021 arXiv:2101.06840; Rajbhandari 2021 arXiv:2104.07857). This is **literally RAM Crusher's virtual-memory thesis applied to training**: keep the trainable state on cheap DRAM/NVMe, stream it to compute on demand, never exceed the RAM budget (finding F3). See §4.
 9. **Ternary/low-bit training** — **BitNet b1.58** (Ma 2024, arXiv:2402.17764): 1.58-bit weights make both training and inference dramatically cheaper; a research path to models that are cheap to train *by construction*.
 
@@ -75,6 +75,16 @@ new-task acc AFTER : 0.99   (adapted by training ~1% of params, on CPU)
 
 Training ~1 % of the parameters is what makes gradient/optimizer memory negligible — the concrete mechanism behind the whole §2 ladder. The same PEFT applies to real models via `transformers`+`peft` (and 4-bit base via `bitsandbytes`/QLoRA).
 
+### 3d. MeZO forward-only training on CPU (`spike/mezo_cpu.py`)
+Trained the toy attention model on recall using **only forward passes** (two per step; the gradient is a scalar directional estimate, and the perturbation `z` is regenerated from a stored seed — so no full-model gradient is ever materialized):
+
+```
+params=25,216 | chance=0.062
+acc before: 0.05   ->   acc after: 0.13   (no backprop, no gradient storage)
+```
+
+The signal is real (≈2× chance, rising) with **training memory equal to inference memory** — proving the extreme path exists on CPU. Honest caveat: zeroth-order is sample-inefficient, so from-scratch it climbs slowly; used as intended (few-shot tuning of a *pretrained* model) it is far more effective. This is the path to *adapt a model too big to backprop* within a 16 GB budget.
+
 ### 3c. Inference-side optimization (`spike/kv_quant.py`, see SPIKE.md phase 4)
 Not training, but part of "optimize the work": flash-attention is a measured decode-speed win (+14–25 %, no quality cost); KV-quantization is a *memory* lever (2–4× more context/GB) but **not** a speed win on CPU (dequant cost) and q4 KV hurt recall. Both integrated as knobs (flash on by default).
 
@@ -88,5 +98,5 @@ The memory wall for training (§1b) is the *same shape* as the memory wall for l
 
 ## 5. Honest limits / next experiments
 - We trained **toy** models (≤25 k params). The *mechanisms* (hybrid recall, LoRA adaptation) are validated; scaling to a real 0.5–3 B LoRA fine-tune on CPU needs `transformers`+`peft`+`bitsandbytes` and hours, not minutes — feasible, not yet run here.
-- **MeZO forward-only** (§2.7) is the most promising unrun experiment for tuning a model too big to backprop on 16 GB — next up.
+- **MeZO forward-only** ran (§3d) and proved the inference-memory training path; the next step is to apply it (and LoRA) to a *real* pretrained 0.5–3 B model via `transformers`+`peft`+`bitsandbytes` — feasible in hours on CPU, not yet run here.
 - From-scratch pretraining of a full-size model on CPU remains **out of scope by physics** (§1a); we do not claim otherwise.
