@@ -1,21 +1,26 @@
-"""Phase 3: validate the calc memory-bound law at 6x the model size.
+"""Phase 3: validate the calc memory-bound law across model sizes.
 
-The calc model says single-stream decode is memory-bound: tok/s ~= bandwidth /
-bytes-read-per-token, and at short context bytes ~= model weights. So a bigger
-model should be slower in inverse proportion to its weight bytes, at the SAME
-effective bandwidth on the same box. We measure decode tok/s for the 0.5B and the
-3B (both q4, flash-attn), back out effective bandwidth = weight_bytes * tok/s for
-each, and check they agree (law holds) — validating the model beyond 0.5B.
+Single-stream decode is memory-bound: tok/s ~= bandwidth / bytes-read-per-token,
+and at short context bytes ~= model weights. So across models the effective
+bandwidth (weight_bytes * tok/s) should be ~constant on the same box, and tok/s
+should scale ~inversely with weight bytes. Measures whichever GGUFs are present
+(drop more in models/ and re-run).
 
-7B-q4 (~4.5 GB) would swap on this 16 GB box (finding F3) and give a confounded
-reading, so we scale to the largest model that fits cleanly (3B).
+7B-q4 (~4.5 GB) will likely SWAP on a 16 GB box (finding F3) and give a
+confounded reading — close other apps first, or read it as the RAM-wall data
+point. 0.5B/1.5B/3B fit cleanly.
 """
 import os
 import time
 import llama_cpp
 
-M05 = "models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-M3 = "models/qwen2.5-3b-instruct-q4_k_m.gguf"
+CANDIDATES = [
+    ("0.5B-q4", "models/qwen2.5-0.5b-instruct-q4_k_m.gguf"),
+    ("0.5B-q8", "models/qwen2.5-0.5b-instruct-q8_0.gguf"),
+    ("1.5B-q4", "models/qwen2.5-1.5b-instruct-q4_k_m.gguf"),
+    ("3B-q4",   "models/qwen2.5-3b-instruct-q4_k_m.gguf"),
+    ("7B-q4",   "models/qwen2.5-7b-instruct-q4_k_m.gguf"),
+]
 
 
 def decode_tps(path, ctx=256, gen=24):
@@ -23,7 +28,7 @@ def decode_tps(path, ctx=256, gen=24):
                           n_batch=512, flash_attn=True, verbose=False)
     toks = llm.tokenize(("the harbor exported salt and dried fish . " * 200).encode(),
                         add_bos=True)[:ctx]
-    llm.reset(); llm.eval(toks)                      # prefill (excluded)
+    llm.reset(); llm.eval(toks)
     t = time.perf_counter()
     for _ in range(gen):
         llm.eval([llm.sample()])
@@ -34,17 +39,21 @@ def decode_tps(path, ctx=256, gen=24):
 
 
 def main():
-    print(f"{'model':10} {'weight MB':>9} {'decode tok/s':>12} {'eff BW GB/s':>11}")
+    present = [(n, p) for n, p in CANDIDATES if os.path.exists(p)]
+    if len(present) < 1:
+        print("no GGUF models found in models/ — see the download instructions."); return
+    print(f"{'model':10} {'weight MB':>9} {'decode tok/s':>12} {'eff BW GB/s':>11}", flush=True)
     rows = []
-    for name, path in (("0.5B", M05), ("3B", M3)):
+    for name, path in present:
         tps, wb = decode_tps(path)
-        bw = wb * tps / 1e9                          # bytes read/token * tok/s ~= effective bandwidth
-        rows.append((name, wb, tps, bw))
-        print(f"{name:10} {wb/1e6:>9.0f} {tps:>12.2f} {bw:>11.2f}", flush=True)
-    (_, wb0, tps0, bw0), (_, wb3, tps3, bw3) = rows
-    print(f"\nweight ratio 3B/0.5B  = {wb3/wb0:.2f}x")
-    print(f"tok/s ratio  0.5B/3B  = {tps0/tps3:.2f}x   (law predicts ~= weight ratio)")
-    print(f"eff-bandwidth agreement (3B/0.5B) = {bw3/bw0:.2f}  (memory-bound law holds if ~1.0)")
+        rows.append((name, wb, tps, wb * tps / 1e9))
+        print(f"{name:10} {wb/1e6:>9.0f} {tps:>12.2f} {wb*tps/1e9:>11.2f}", flush=True)
+    if len(rows) >= 2:
+        small, large = rows[0], rows[-1]
+        print(f"\nweight ratio {large[0]}/{small[0]} = {large[1]/small[1]:.2f}x", flush=True)
+        print(f"tok/s ratio  {small[0]}/{large[0]} = {small[2]/large[2]:.2f}x   "
+              f"(memory-bound law predicts ~= weight ratio)", flush=True)
+        print(f"eff-bandwidth agreement = {large[3]/small[3]:.2f}  (law holds if ~1.0)", flush=True)
 
 
 if __name__ == "__main__":
