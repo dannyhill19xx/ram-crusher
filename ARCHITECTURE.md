@@ -84,8 +84,8 @@ Engine  (orchestrator)
 
 ## 4. Build order (by proven-ness)
 
-- **MVP — now, proven:** **[3b] + [1]-budget + [2]-lite packing** over llama.cpp. Delivers "corpus ≫ window/RAM, answered on a cheap CPU box, never swaps." Directly fixes the recall collapse the spike measured for naive long-context. *(This is what we build in this repo now, in `ramcrusher/`.)*
-- **v1 — the differentiator (white-space):** real **[2] query-aware sparse retrieval over offloaded KV** (Quest+InfLLM+LMCache fusion), latency-first, CPU-primary + true **[1] KV tiering/reuse** across turns.
+- **MVP — DONE (in `ramcrusher/`, 49 tests):** **[3b]** ContextStore (BM25 + pluggable dense/hybrid retrieval, chunk overlap) + **[1]** MemoryBudget never-swap guard + **[2]-lite** packing + multi-turn Session. Demo: corpus ~113× the window answered on a 16 GB CPU box, no swap; RAG-through-engine NIAH = 100% (see [SPIKE.md](SPIKE.md) phase 3).
+- **v1 — IN PROGRESS:** ✅ built the **query-aware, budget-optimal selection policy** ([2] core: `ramcrusher/policy.py` `KnapsackPolicy`, wired into `Engine`, `retrieve_scored`). ⏳ **deferred to the native core:** applying that selection *over physically-offloaded KV blocks on NVMe* (Quest/InfLLM-style top-k page loading) and true **[1] KV tiering/reuse across turns** — these need attention internals not reachable through llama-cpp-python. Same policy, different unit (chunk now, KV-page in native).
 - **v2 — research:** **[3a] hybrid SSM core** to fix the speed↔recall tradeoff we measured (dense 100%/slow ↔ RWKV fast/13%).
 - **Delivery:** JVM `@ContextStore` SDK + orchestration over the native core via Panama FFM (coarse boundary); MVP is Python to validate the layer contracts fast, then port the hot path to native.
 

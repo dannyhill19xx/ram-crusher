@@ -46,3 +46,9 @@ class ContextStore:
 
     def retrieve(self, query, k=5):
         return self.retriever.search(query, k)
+
+    def retrieve_scored(self, query, k=5):
+        """Return [(Chunk, score)] ranked desc — for the query-aware [2] policy."""
+        sc = self.retriever.scores(query)
+        order = sorted(range(len(self.chunks)), key=lambda i: sc[i], reverse=True)
+        return [(self.chunks[i], sc[i]) for i in order[:k]]
