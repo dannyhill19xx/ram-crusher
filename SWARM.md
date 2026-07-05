@@ -1,0 +1,59 @@
+# Swarm of RAM Crushers — distributed design sketch
+
+**The only honest way to add real FLOP/s and memory beyond one box: pool many cheap nodes.** This is distributed *hardware* (not one CPU doing more — see [TRAINING.md §1a](TRAINING.md)), and it is the sharpest expression of the mission: a swarm of commodity boxes cooperating to rival a giant's single big machine.
+
+Status: design sketch + a built, tested placement layer (`ramcrusher/swarm.py`) and a measured network-overlap sim (`spike/swarm_sim.py`). Transport/replication are future work.
+
+---
+
+## 1. The binding constraint: the network wall
+
+Every tier so far had a bandwidth ceiling; the swarm adds the slowest one yet. Consumer uplink ~50–100 Mbit/s ≈ **6–12 MB/s**; local RAM ≈ **50–100 GB/s**. The network is **~5,000–10,000× slower than local memory**, with high latency (10–100 ms RTT) and unreliable, churning nodes. So the swarm design obeys the same law as the rest of RAM Crusher — **move fewer bytes** — but now across the most expensive tier. Everything below is communication-*avoiding* by construction.
+
+This is exactly why the real systems are built the way they are: **Petals** (arXiv:2209.01188 — run BLOOM-176B across volunteer nodes, only *activations* cross the wire), **Hivemind / SWARM parallelism** (arXiv:2301.11913 — fault-tolerant model-parallel training over unreliable, heterogeneous, poorly-connected devices), **DiLoCo** (arXiv:2311.08105 — data-parallel training that synchronizes only every ~500 steps), and low-communication optimizers (DisTrO). All of them minimize what crosses the network.
+
+## 2. Three things you can distribute
+
+| What | What crosses the network | Feasible over slow/consumer links? | Prior art |
+|---|---|---|---|
+| **Inference (pipeline)** — each node holds a few layers; activations flow node→node | small per token (one activation vector) | Yes for throughput/batch; interactive latency = sum of hops | Petals |
+| **Memory / context** (our angle) — shard the [3b] semantic store + KV across nodes | only the **top-k relevant** chunks/KV per query | **Best fit**: our "move fewer bytes" makes this viable where naive sharding isn't | DHT + RAG |
+| **Training** — data-parallel LoRA with rare sync | tiny adapter deltas, **infrequently** | Yes (DiLoCo-style rare sync tolerates slow WAN) | DiLoCo, Hivemind, SWARM |
+
+## 3. Recommended architecture: each node is a full RAM Crusher; the swarm adds a network tier
+
+```
+Node = a complete RAM Crusher ([1] tiered store, [2] policy, [3b] store, budget guard)
+Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tier)
+```
+
+**Primary mode — distributed memory/context** (most aligned, most feasible):
+- The corpus/KV is sharded across nodes by a **consistent-hash ring** (`ramcrusher/swarm.py`, built + tested): adding/removing a node rehomes only ~1/N of shards — essential under churn.
+- A query fans out; each node runs its local [2] policy and returns only its **top-k** relevant chunks/KV. Only those small, selected payloads cross the network.
+- Because the network is the most expensive tier, **query-aware selection ([2]) matters MOST here** — you fetch only what is worth the round-trip. This is the same [2] policy, now scoring "is this worth a network fetch?" instead of "worth a KV-page load?".
+
+**Secondary modes:** pipeline inference (Petals-style, for models too big for any one node) and DiLoCo-style distributed LoRA (to actually add training FLOP/s across nodes).
+
+## 4. Our primitives extend cleanly to the network tier
+
+- **`MemoryBudget` → network-tier budget/guard.** The never-swap directive (F3) generalizes: *never block on a network fetch you could have prefetched, and never fetch what selection rejects.* `weights + KV + (adapters) + (remote working set) ≤ budget`, with the network tier the last resort.
+- **`prefetch_iter` → prefetch-over-network.** Measured (`spike/swarm_sim.py`): the same primitive hides network latency behind compute — **1.43× here vs 1.24× for NVMe**, because a network fetch is *pure wait* (releases the core, no memory-bandwidth contention) whereas an NVMe read fought the matmul for the memory bus. Overlap works *better* the more expensive/latency-bound the tier — a happy property for the swarm.
+- **[2] policy → network-aware admission.** Extend `KnapsackPolicy` with a per-item network cost so it maximizes relevance per *round-trip*, not just per token.
+
+## 5. Fault tolerance & trust (consumer nodes are unreliable and untrusted)
+
+- **Churn:** replication factor R per shard; on node failure the ring rehomes its ~1/N keys to neighbors (built-in to consistent hashing); in-flight fetches re-route. Work-stealing for stragglers (SWARM).
+- **Trust:** peers run code/data you don't control → encrypt payloads in transit/at rest; verify returned results (redundant fetch + compare, or signed/attested results) before trusting them. This is an open problem the prior art only partially solves.
+
+## 6. Honest limits
+
+- **Latency kills tight interactive** over WAN (sum-of-hops + RTT). The swarm's sweet spot is **batch and async-agentic** work, not sub-second chat — consistent with the whole project's regime verdict.
+- **Bandwidth is the wall at every tier** — the recurring theme. The swarm doesn't escape it; it adds a slower tier and survives only by moving few, well-selected bytes.
+- **Trust/verification and incentive** (why would nodes contribute?) are unsolved product questions, not just engineering.
+- A swarm adds *hardware* — it does not make from-scratch full-size pretraining tractable on any single cheap node (that remains out of scope by physics, [TRAINING.md §1a](TRAINING.md)); it makes *big-model inference* and *distributed adaptation* reachable for people who own only cheap boxes.
+
+## 7. Built so far / next
+
+- ✅ **Placement:** `ConsistentHashRing` (`ramcrusher/swarm.py`, 5 tests) — balanced, minimal-disruption routing under churn.
+- ✅ **Network overlap:** `spike/swarm_sim.py` — placement across peers + prefetch hiding network latency (1.43×).
+- ⏭ **Next:** a real transport (gRPC/libp2p) with a 2-process local demo; shard replication + failure re-routing; network-cost term in `KnapsackPolicy`; a DiLoCo-style rare-sync LoRA across two nodes.
