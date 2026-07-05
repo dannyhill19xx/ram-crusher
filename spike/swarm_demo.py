@@ -57,20 +57,26 @@ def coordinator():
     from ramcrusher.policy import KnapsackPolicy
 
     model_path = "models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
-    needle_peer = 1
+    needle_replicas = {1, 2}                      # needle replicated to TWO peers (R=2)
     procs, urls = [], []
     for i in range(N_PEERS):
         port = BASE_PORT + i
         procs.append(subprocess.Popen(
             [sys.executable, "-m", "spike.swarm_demo", "peer", str(port), str(i),
-             str(N_PEERS), str(WORDS_PER_PEER), "1" if i == needle_peer else "0"]))
+             str(N_PEERS), str(WORDS_PER_PEER), "1" if i in needle_replicas else "0"]))
         urls.append(f"http://127.0.0.1:{port}")
     try:
-        print(f"launched {N_PEERS} peer processes; waiting for health...", flush=True)
+        print(f"launched {N_PEERS} peer processes (needle replicated to peers "
+              f"{sorted(needle_replicas)}); waiting for health...", flush=True)
         for u in urls:
             if not wait_healthy(u):
                 print(f"peer {u} did not come up"); return
-        print("all peers healthy. Fanning out query over real TCP.\n", flush=True)
+        # CHAOS: kill one peer that holds a needle replica
+        victim = min(needle_replicas)
+        procs[victim].terminate()
+        print(f"all healthy. CHAOS: killed peer{victim} (held a needle replica). "
+              f"Fanning out over TCP; coordinator must re-route to the surviving replica.\n",
+              flush=True)
 
         llm = llama_cpp.Llama(model_path=model_path, n_ctx=4096, n_threads=8,
                               n_batch=512, flash_attn=True, verbose=False)
@@ -90,7 +96,8 @@ def coordinator():
         print("=== RESULT ===")
         print(f"  query   : {QUERY}")
         print(f"  answer  : {r.text!r}   ({'CORRECT' if '48213' in r.text else 'WRONG'})")
-        print(f"  needle lived on peer{needle_peer}; retrieved over TCP + answered in {dt:.1f}s")
+        print(f"  needle replicated to peers {sorted(needle_replicas)}, peer{victim} KILLED; "
+              f"answered via surviving replica over TCP in {dt:.1f}s")
         print(f"  kept {r.kept}/{r.kept + r.dropped} chunks, window {r.used_tokens} tok, "
               f"within budget {r.within_budget}")
     finally:
