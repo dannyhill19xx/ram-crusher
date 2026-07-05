@@ -187,6 +187,18 @@ We'd only shown the end-to-end system on the 0.5B; here it is on the capable-mod
 
 **A real bug the 7B surfaced (and we fixed).** The first 7B run returned `kept 0/12` — zero context, pure hallucination. Cause: the RAM budget was hardcoded to 2 GB, **below the 4.68 GB of 7B weights**, so `MemoryBudget` correctly refused *all* context (the never-swap guard working as designed). The fix: **size the budget against total RAM (≥ weights + KV), not a fixed value or a fraction of free RAM** — applied to `ramcrusher/cli.py` and the eval. Lesson: on a 16 GB box a 7B leaves a real but bounded context budget; the guard enforces it honestly.
 
+### Phase 8 — retrieval quality on hard (no-lexical-overlap) queries (`spike/dense_retrieval.py`)
+
+The NoLiMa risk (research/03): a query sharing *no words* with the answer. Needle = "ignition passphrase for the seaside watchtower equals 55371"; query = "numeric code to activate the coastal lighthouse" (synonyms only). Retrieval over 341 chunks, embeddings from the 0.5B in embedding mode (no extra download):
+
+| retriever | needle in top-5? |
+|---|---|
+| BM25 (lexical) | **no** (no shared words → no signal) |
+| Embedding (dense) | **YES — rank 1** |
+| Hybrid (BM25+dense, RRF) | no |
+
+**Findings:** (1) **Dense retrieval recovers the synonym query at rank 1** — validating `EmbeddingRetriever` on a *real* embedder (key fix: **mean-pool** per-token embeddings), and closing the NoLiMa hard-query gap even with a weak 0.5B embedder. (2) **Blending doesn't help when a component is pure noise** — BM25 contributes only noise for a synonym query, and even after switching the hybrid to **reciprocal-rank fusion** (more robust than min-max, unit-tested) it can't rescue the needle at 341 chunks. Honest lesson: **use dense when lexical has no signal; blind blending can hurt** — the next step is *query-adaptive* fusion (weight components by their confidence for this query). Net: dense retrieval is the right tool for hard queries; a real embedding model (bge/e5, download-blocked here) would sharpen it further.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

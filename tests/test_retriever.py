@@ -44,6 +44,23 @@ def test_hybrid_combines_and_finds_needle():
     assert "48213" in hits[0].text
 
 
+def test_hybrid_rrf_robust_to_a_noisy_component():
+    from ramcrusher.retriever import Retriever
+    chunks = _chunks(["needle 48213 here", "filler a", "filler b", "filler c", "filler d"])
+
+    class Good(Retriever):          # ranks the needle #1
+        def index(self, c): self._chunks = list(c)
+        def scores(self, q): return [10.0 if "48213" in c.text else 0.0 for c in self._chunks]
+
+    class Noise(Retriever):         # uniform -> pure noise
+        def index(self, c): self._chunks = list(c)
+        def scores(self, q): return [1.0] * len(self._chunks)
+
+    h = HybridRetriever([(Good(), 0.5), (Noise(), 0.5)])   # default = RRF
+    h.index(chunks)
+    assert "48213" in h.search("code", k=1)[0].text        # RRF keeps the strong signal
+
+
 def test_scores_align_to_chunk_order():
     r = BM25Retriever()
     r.index(CORPUS)
