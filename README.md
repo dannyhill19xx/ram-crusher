@@ -38,7 +38,8 @@ The app "sees" a 500 GB context; the hot path holds only a bounded working set +
 | `calc/` | Quantitative bandwidth/memory model + roofline (the empirical anchor) |
 | `ramcrusher/` | The system: store, budget, window, policy, engine, session, tiered offload, swarm (ring + HTTP transport) |
 | `spike/` | Experiments: bench, NIAH, RAG eval, KV-quant, hybrid training, LoRA, MeZO, threads, overlap |
-| `research/` | 5 verified deep-research notes + SOURCES.md + VERIFICATION.md |
+| `research/` | verified deep-research notes (families, context-rot, competitive, JVM, Soviet lineage, swarm trust/integrity/WAN) + SOURCES.md |
+| `jvm/`, `native/` | JVM SDK skeleton (`@ContextStore` + Panama FFM over `libramcrusher`) + the coarse extern-C boundary — the delivery layer (design; needs JDK 22+ / native core) |
 
 ## Quickstart
 
