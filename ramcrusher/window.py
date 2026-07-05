@@ -23,11 +23,21 @@ def _default_count(s):
 
 
 class WorkingWindow:
-    def pack(self, system, retrieved, query, budget_tokens, count_tokens=None):
+    def pack(self, system, retrieved, query, budget_tokens, count_tokens=None, priority=None):
         count = count_tokens or _default_count
         reserve = count(system) + count(query)
         avail = budget_tokens - reserve
-        kept_texts, remaining = [], avail
+        remaining = avail
+
+        # priority items (e.g. conversation memory) are packed FIRST, before retrieved chunks
+        prio_texts = []
+        for p in (priority or []):
+            ct = count(p)
+            if avail >= 0 and ct <= remaining:
+                prio_texts.append(p)
+                remaining -= ct
+
+        kept_texts = []
         for c in retrieved:
             ct = count(c.text)
             if avail >= 0 and ct <= remaining:
@@ -35,7 +45,8 @@ class WorkingWindow:
                 remaining -= ct
         kept = len(kept_texts)
         dropped = len(retrieved) - kept
-        body = "\n\n".join(kept_texts)
-        prompt = system + ("\n\n" + body if body else "") + "\n\n" + query
+
+        blocks = [system] + prio_texts + kept_texts + [query]
+        prompt = "\n\n".join(b for b in blocks if b)
         return PackResult(prompt=prompt, used_tokens=count(prompt), kept=kept,
                           dropped=dropped, within_budget=avail >= 0)

@@ -21,6 +21,22 @@ def test_retrieve_finds_the_needle_chunk():
     assert "48213" in hits[0].text                  # and ranks first
 
 
+def test_overlap_keeps_boundary_fact_intact():
+    # A fact that would straddle a 10-word chunk boundary must survive intact in
+    # at least one overlapping chunk (the RAG chunk-boundary fix).
+    doc = "a " * 8 + "secret meridian code 999 " + "b " * 8
+    s = ContextStore(chunk_tokens=10, overlap=5)
+    s.ingest([doc])
+    hit = s.retrieve("secret meridian code", k=1)[0]
+    assert "secret" in hit.text and "999" in hit.text     # all three words in one chunk
+
+
+def test_overlap_must_be_smaller_than_chunk():
+    import pytest
+    with pytest.raises(ValueError):
+        ContextStore(chunk_tokens=10, overlap=10)
+
+
 def test_retrieve_k_bounded_and_ranked():
     s = ContextStore(chunk_tokens=10)
     s.ingest(["alpha beta gamma", "delta epsilon zeta", "alpha alpha beta"])

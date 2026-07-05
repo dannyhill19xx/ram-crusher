@@ -31,13 +31,14 @@ class Engine:
         self.k = k
         self.context_cap = context_cap   # model context-length limit; window = min(RAM budget, this)
 
-    def answer(self, query):
+    def answer(self, query, priority_context=None):
         budget_tokens = self.budget.max_context_tokens()
         if self.context_cap is not None:
             budget_tokens = min(budget_tokens, self.context_cap)
         retrieved = self.store.retrieve(query, k=self.k)
         packed = self.window.pack(self.system_prompt, retrieved, query,
-                                  budget_tokens, self.count_tokens)
+                                  budget_tokens, self.count_tokens,
+                                  priority=priority_context)
         text = self.generate(packed.prompt)
         return AnswerResult(text=text, kept=packed.kept, dropped=packed.dropped,
                             used_tokens=packed.used_tokens,
