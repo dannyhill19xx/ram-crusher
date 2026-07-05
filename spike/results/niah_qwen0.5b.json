@@ -1,0 +1,112 @@
+{
+  "label": "qwen0.5b",
+  "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+  "answer": "48213",
+  "cells": [
+    {
+      "ctx": 1024,
+      "depth": 0.0,
+      "actual_tokens": 1014,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.25,
+      "actual_tokens": 1014,
+      "ok": true,
+      "answer": "48213."
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.5,
+      "actual_tokens": 1014,
+      "ok": true,
+      "answer": "48213 years past."
+    },
+    {
+      "ctx": 1024,
+      "depth": 0.75,
+      "actual_tokens": 1014,
+      "ok": true,
+      "answer": "48213."
+    },
+    {
+      "ctx": 1024,
+      "depth": 1.0,
+      "actual_tokens": 1014,
+      "ok": true,
+      "answer": "48213."
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.0,
+      "actual_tokens": 4088,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.25,
+      "actual_tokens": 4087,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.5,
+      "actual_tokens": 4088,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 4096,
+      "depth": 0.75,
+      "actual_tokens": 4088,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 4096,
+      "depth": 1.0,
+      "actual_tokens": 4088,
+      "ok": true,
+      "answer": "48213."
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.0,
+      "actual_tokens": 8181,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.25,
+      "actual_tokens": 8181,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.5,
+      "actual_tokens": 8181,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 8192,
+      "depth": 0.75,
+      "actual_tokens": 8181,
+      "ok": true,
+      "answer": "48213"
+    },
+    {
+      "ctx": 8192,
+      "depth": 1.0,
+      "actual_tokens": 8181,
+      "ok": true,
+      "answer": "48213."
+    }
+  ]
+}
