@@ -122,6 +122,17 @@ Same box, same two models. A single "needle" fact (a secret code) is inserted at
 
 The two architectures occupy **opposite corners of a speed↔recall tradeoff**, measured on the same cheap box. This is precisely why [FEASIBILITY.md §4](FEASIBILITY.md) concluded the answer is a **hybrid** — a bounded-state/memoryless core for cheap flat-speed long-horizon decode, plus an attention or retrieval channel (or external grounding) to restore exact recall. The spike now *empirically motivates* that recommendation instead of merely arguing it.
 
+### Phase 3 — the same needle, through the full RAM Crusher system
+
+Running the *same* needle-in-a-haystack through the MVP engine ([3b] retrieve → [1] budget → [2] pack → model on the 0.5B), corpora up to 200k words:
+
+| corpus words | needle depth | window tok | corpus/window | correct |
+|---|---|---|---|---|
+| 49,992 | 0.0 / 0.5 / 1.0 | ~1,700 | ~28× | ✓ ✓ ✓ |
+| 200,000 | 0.0 / 0.5 / 1.0 | ~1,780 | ~113× | ✓ ✓ ✓ |
+
+**Accuracy 6/6 = 100%** — versus raw RWKV's 0% at ≥4K (phase 2) — because retrieval surfaces the needle chunk into a bounded window, erasing positional bias. The eval *earned its keep*: a first run scored 67% (both misses at depth 0.5), root-caused to naive fixed-size chunking **splitting the fact across a chunk boundary**; adding chunk overlap restored 100%. This is the [3b] layer doing exactly what [3a] alone could not (finding F5). Harness: [spike/eval_rag.py](spike/eval_rag.py).
+
 ---
 
 ## 7. Why this matters for the product thesis

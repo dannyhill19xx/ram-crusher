@@ -36,3 +36,12 @@ def test_pack_flags_over_budget_when_system_query_too_big():
                budget_tokens=4, count_tokens=WC)
     assert r.kept == 0                          # nothing fits after reserve
     assert r.within_budget is False             # honestly flags the overflow
+
+
+def test_pack_priority_kept_before_retrieved():
+    w = WorkingWindow()
+    # reserve=2; avail=12; priority "prev turn text here" (4) -> 8 left; 5-word chunks -> keep 1
+    r = w.pack(system="s", retrieved=_chunks(3, words=5), query="q",
+               budget_tokens=14, count_tokens=WC, priority=["prev turn text here"])
+    assert "prev turn text here" in r.prompt    # conversation memory survives before retrieved
+    assert r.kept == 1 and r.dropped == 2

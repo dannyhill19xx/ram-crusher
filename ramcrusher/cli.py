@@ -70,7 +70,7 @@ def main():
 
     print("[3b] building + indexing corpus...", flush=True)
     corpus = build_corpus(args.corpus_words)
-    store = ContextStore(chunk_tokens=args.chunk_tokens)
+    store = ContextStore(chunk_tokens=args.chunk_tokens, overlap=args.chunk_tokens // 5)
     store.ingest([corpus])
     corpus_words = len(corpus.split())
     print(f"     corpus: {corpus_words:,} words in {len(store):,} chunks")
