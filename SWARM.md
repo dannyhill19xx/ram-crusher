@@ -43,7 +43,20 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 ## 5. Fault tolerance & trust (consumer nodes are unreliable and untrusted)
 
 - **Churn (✅ built + tested):** replication factor R per shard via `ring.replicas(key, R)` + `place_replicated(...)`; the coordinator fans out to all live peers and skips dead ones, so a killed node re-routes to a surviving replica. Merge **dedups** replicated hits. Tested: with R=2, killing one replica keeps the needle (found on the other); killing both loses it; with R=1 a single failure loses data. The multi-process demo (`spike/swarm_demo.py`) kills a live peer holding a needle replica mid-run and still answers CORRECTLY via the survivor. On node failure the ring rehomes only ~1/N keys (built-in to consistent hashing).
-- **Trust:** peers run code/data you don't control → encrypt payloads in transit/at rest; verify returned results (redundant fetch + compare, or signed/attested results) before trusting them. This is an open problem the prior art only partially solves.
+- **Trust — threat model (peers run code/data you don't control):**
+
+  | Threat | Mitigation | Status |
+  |---|---|---|
+  | **Fabrication / tampering** — peer invents or alters a chunk to poison the answer | **HMAC-signed content**: the owner signs each chunk at trusted ingest; peers only relay signatures; the coordinator verifies every hit and drops bad ones. A peer without the owner key cannot forge. | ✅ built + tested (`sign` / `DistributedStore(secret=...)`; a forged high-relevance hit is rejected) |
+  | **Omission / withholding** — peer silently drops a chunk it holds | replication R + fan-out to all live peers → a replica still serves it | ✅ built (replication + re-routing) |
+  | **Score / ranking manipulation** — peer returns a *real, signed* chunk but inflates its relevance score to force it into the window | signatures don't cover the score → **coordinator must RE-SCORE retrieved chunks locally** (never trust peer scores) or take a quorum on scores | ⏭ residual — re-scoring is the buildable fix |
+  | **Confidentiality / eavesdropping** — payloads readable in transit; peers see their shard | HMAC gives integrity+authenticity, **not** secrecy → **TLS** in transit + encryption-at-rest; a peer inherently sees its own shard (only homomorphic/encrypted search hides it — impractical today) | ⏭ TLS is the real transport (deferred; stdlib demo is plaintext) |
+  | **Sybil / colluding majority** — attacker spins up many nodes to defeat quorum | identity / stake / reputation / proof-of-work admission | ⏭ open problem (Petals/Hivemind don't fully solve it either) |
+  | **Wrong compute** (distributed *inference* mode: peer runs a layer incorrectly) | BOINC-style redundant execution + agreement, TEE attestation, or verifiable computation | ⏭ for the inference mode; signing covers the retrieval mode |
+
+  **Honest residual:** signing defeats fabrication/tampering (the poisoning attack that matters most for RAG) and replication defeats omission; score-manipulation, confidentiality, and Sybil are *not* yet solved here — the first two have clear buildable fixes (re-scoring, TLS), the last is a genuine open research problem.
+
+- **WAN transport:** the HTTP transport works over any TCP; `PeerServer(host="0.0.0.0")` serves on the WAN. Real deployment additionally needs **TLS** (confidentiality + peer auth via mTLS or a shared token) and **NAT traversal** (hole-punching or a rendezvous/relay) — the genuinely hard part over consumer connections. Minimal viable WAN transport: HTTP-over-TLS + a shared token + a relay for NAT'd peers; deferred beyond loopback.
 
 ## 6. Honest limits
 
@@ -61,4 +74,5 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 - ✅ **Replication + failure re-routing:** `ring.replicas` + `place_replicated` + merge dedup + dead-peer skip; tested (R=2 survives one failure, R=1 does not) and demoed (kill a replica mid-run, still answers).
 - ✅ **Network-aware selection:** `KnapsackPolicy` with `fetch_cost`/`net_budget` (relevance per RTT); wired through `DistributedStore` + `Engine`.
 - ✅ **Distributed training (DiLoCo-style):** `spike/diloco.py` — 2 nodes train a LoRA adapter locally and sync by averaging every H steps (`average_adapters`, unit-tested). Measured on CPU: **rare sync (every 25) matched frequent-sync accuracy (0.98 vs 0.97) at 25× less communication (64 KB vs 1600 KB)**; one-shot averaging underperformed (0.92 — adapters drift), so periodic sync matters. Only a ~1 KB adapter crosses per sync → viable over slow links. This is the swarm honestly *adding training FLOP/s*.
-- ⏭ **Next:** WAN transport (beyond loopback) + encryption/verification for untrusted peers; scaling DiLoCo to a real 0.5–1.5B LoRA.
+- ✅ **Trust (content authenticity):** HMAC-signed chunks + coordinator verification reject fabricated/tampered content from untrusted peers (tested); `PeerServer(host="0.0.0.0")` for WAN.
+- ⏭ **Next:** coordinator-side re-scoring (defeat score manipulation); TLS + NAT traversal for real WAN; scaling DiLoCo/LoRA to a real 0.5–1.5B; Sybil resistance (open).
