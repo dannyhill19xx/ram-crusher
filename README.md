@@ -36,7 +36,7 @@ The app "sees" a 500 GB context; the hot path holds only a bounded working set +
 | [TRAINING.md](TRAINING.md) | CPU-training walls + solution ladder + "RAM Crusher for training" |
 | [SWARM.md](SWARM.md) | Distributed "swarm of RAM Crushers" design — the only honest way to add FLOP/s |
 | `calc/` | Quantitative bandwidth/memory model + roofline (the empirical anchor) |
-| `ramcrusher/` | The MVP+v1 system: store, budget, window, policy, engine, session, tiered offload |
+| `ramcrusher/` | The system: store, budget, window, policy, engine, session, tiered offload, swarm (ring + HTTP transport) |
 | `spike/` | Experiments: bench, NIAH, RAG eval, KV-quant, hybrid training, LoRA, MeZO, threads, overlap |
 | `research/` | 5 verified deep-research notes + SOURCES.md + VERIFICATION.md |
 
