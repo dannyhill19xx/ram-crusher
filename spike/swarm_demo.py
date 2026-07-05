@@ -56,7 +56,7 @@ def coordinator():
     from ramcrusher.engine import Engine
     from ramcrusher.policy import KnapsackPolicy
 
-    model_path = "models/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+    model_path = os.environ.get("RC_MODEL", "models/qwen2.5-0.5b-instruct-q4_k_m.gguf")
     needle_replicas = {1, 2}                      # needle replicated to TWO peers (R=2)
     procs, urls = [], []
     for i in range(N_PEERS):
@@ -86,7 +86,7 @@ def coordinator():
         model = ModelProfile("qwen0.5b", n_layers=24, n_kv_heads=2, head_dim=64,
                              dtype_bytes=2.0, weight_bytes=os.path.getsize(model_path))
         store = DistributedStore(urls)
-        eng = Engine(store=store, budget=MemoryBudget(2e9, model, headroom_frac=0.1),
+        eng = Engine(store=store, budget=MemoryBudget(os.path.getsize(model_path) + 6e9, model, headroom_frac=0.1),
                      window=WorkingWindow(), generate=gen, count_tokens=count, k=8,
                      context_cap=4032, policy=KnapsackPolicy(),
                      system_prompt="Answer using only the text below. Reply with just the code.")
