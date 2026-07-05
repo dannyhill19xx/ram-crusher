@@ -75,6 +75,26 @@ def test_malicious_peer_forged_content_is_rejected():
             p.stop()
 
 
+from ramcrusher.reputation import PeerReputation
+
+
+def test_probe_derates_lying_peer_and_promotes_honest():
+    honest = _peer_with(FILLER * 10 + " the vault code for zeta is 70707 " + FILLER * 10)
+    liar = _peer_with(FILLER * 10 + " the vault code for zeta is 99999 " + FILLER * 10)
+    try:
+        rep = PeerReputation(alpha=0.5, threshold=0.5)
+        ds = DistributedStore([honest.url, liar.url], reputation=rep)
+        for _ in range(3):                              # spot-check both with the known answer
+            assert ds.probe(honest.url, "vault code for zeta", "70707") is True
+            assert ds.probe(liar.url, "vault code for zeta", "70707") is False
+        assert rep.trusted(honest.url) and not rep.trusted(liar.url)
+        # real query: both peers hold a 'zeta' chunk; the derated liar's is down-weighted
+        top = ds.retrieve_scored("vault code for zeta", k=2)[0][0].text
+        assert "70707" in top and "99999" not in top
+    finally:
+        honest.stop(); liar.stop()
+
+
 def test_remote_hits_carry_network_fetch_cost(swarm):
     # remote chunks must carry a >0 fetch_cost so the net-aware [2] policy can
     # weigh "is this worth an RTT?"; local chunks would be 0.
