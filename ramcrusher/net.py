@@ -24,6 +24,7 @@ class RemoteChunk:
     text: str
     source: str = "peer"
     tokens: int = 0
+    fetch_cost: float = 0.0        # network cost (bytes over the wire) — fed to [2] net-aware policy
 
 
 class PeerServer:
@@ -97,8 +98,9 @@ class DistributedStore:
             req = f"{url}/retrieve?query={urllib.parse.quote(query)}&k={k}"
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 data = json.load(r)
-            return [(RemoteChunk(h["text"], h.get("source", "peer")), h["score"])
-                    for h in data.get("hits", [])]
+            return [(RemoteChunk(h["text"], h.get("source", "peer"),
+                                 fetch_cost=len(h["text"].split())),   # bytes over the wire (word proxy)
+                     h["score"]) for h in data.get("hits", [])]
         except Exception:
             return []                                  # churn: skip dead/slow peer
 

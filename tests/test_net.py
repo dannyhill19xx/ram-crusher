@@ -39,6 +39,14 @@ def test_retrieve_returns_chunklike_objects(swarm):
     assert all(hasattr(c, "text") for c in chunks)   # drop-in for ContextStore
 
 
+def test_remote_hits_carry_network_fetch_cost(swarm):
+    # remote chunks must carry a >0 fetch_cost so the net-aware [2] policy can
+    # weigh "is this worth an RTT?"; local chunks would be 0.
+    ds = DistributedStore([p.url for p in swarm])
+    hits = ds.retrieve_scored("access code for project meridian", k=3)
+    assert all(c.fetch_cost > 0 for c, _ in hits)
+
+
 def test_tolerates_dead_peer(swarm):
     swarm[0].stop()                               # kill a peer (simulate churn)
     ds = DistributedStore([p.url for p in swarm], timeout=1.0)
