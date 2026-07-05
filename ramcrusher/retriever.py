@@ -11,9 +11,18 @@ import re
 
 _WORD = re.compile(r"[A-Za-z0-9]+")
 
+# Common function words carry no retrieval signal; without removing them BM25
+# scores by stopword frequency (spurious), which pollutes hybrid fusion and
+# defeats the adaptive no-signal gate on no-lexical-overlap queries.
+STOPWORDS = frozenset(
+    "a an the of to in on at for and or is are was were be been being this that "
+    "these those it its as by with from into over under out up down off no not "
+    "what which who whom whose where when why how do does did can could would "
+    "should i you he she they we me my your his her their our them us".split())
+
 
 def _words(text):
-    return _WORD.findall(text.lower())
+    return [w for w in _WORD.findall(text.lower()) if w not in STOPWORDS]
 
 
 class Retriever:
@@ -100,10 +109,11 @@ class HybridRetriever(Retriever):
     dilute a strong one — measured in spike/dense_retrieval.py). fusion="score"
     keeps the legacy min-max weighted-sum."""
 
-    def __init__(self, parts, fusion="rrf", k0=60):
+    def __init__(self, parts, fusion="rrf", k0=60, adaptive=True):
         self.parts = parts            # list of (retriever, weight)
         self.fusion = fusion
         self.k0 = k0
+        self.adaptive = adaptive      # skip a component with no signal for THIS query
         self._chunks = []
 
     def index(self, chunks):
@@ -114,8 +124,18 @@ class HybridRetriever(Retriever):
     def scores(self, query):
         n = len(self._chunks)
         combined = [0.0] * n
+        # query-adaptive: a component whose scores are ~uniform has no discriminative
+        # signal for this query (e.g. BM25 on a no-lexical-overlap query) -> skip it,
+        # so blending never lets a noise component drown a retriever that DOES have signal.
+        active = []
         for r, w in self.parts:
             s = r.scores(query)
+            spread = (max(s) - min(s)) if s else 0.0
+            if not (self.adaptive and spread <= 1e-9):
+                active.append((s, w))
+        if not active and self.parts:                    # all flat -> use the first component raw
+            active = [(self.parts[0][0].scores(query), 1.0)]
+        for s, w in active:
             if self.fusion == "rrf":
                 order = sorted(range(n), key=lambda i: s[i], reverse=True)
                 for rank, idx in enumerate(order):

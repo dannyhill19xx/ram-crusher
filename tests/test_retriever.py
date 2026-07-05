@@ -61,6 +61,25 @@ def test_hybrid_rrf_robust_to_a_noisy_component():
     assert "48213" in h.search("code", k=1)[0].text        # RRF keeps the strong signal
 
 
+def test_hybrid_adaptive_skips_flat_component_at_scale():
+    from ramcrusher.retriever import Retriever
+    # 50 chunks: the good retriever ranks the needle #1; the noisy one is uniform.
+    chunks = _chunks(["needle 48213"] + [f"filler {i}" for i in range(49)])
+
+    class Good(Retriever):
+        def index(self, c): self._chunks = list(c)
+        def scores(self, q): return [5.0 if "48213" in c.text else float(i % 3)
+                                     for i, c in enumerate(self._chunks)]
+
+    class Flat(Retriever):
+        def index(self, c): self._chunks = list(c)
+        def scores(self, q): return [1.0] * len(self._chunks)   # zero spread -> no signal
+
+    h = HybridRetriever([(Good(), 0.5), (Flat(), 0.5)], adaptive=True)
+    h.index(chunks)
+    assert "48213" in h.search("q", k=1)[0].text     # flat component skipped -> good signal wins
+
+
 def test_scores_align_to_chunk_order():
     r = BM25Retriever()
     r.index(CORPUS)
