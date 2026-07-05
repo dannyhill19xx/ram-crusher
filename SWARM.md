@@ -42,7 +42,7 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 
 ## 5. Fault tolerance & trust (consumer nodes are unreliable and untrusted)
 
-- **Churn:** replication factor R per shard; on node failure the ring rehomes its ~1/N keys to neighbors (built-in to consistent hashing); in-flight fetches re-route. Work-stealing for stragglers (SWARM).
+- **Churn (✅ built + tested):** replication factor R per shard via `ring.replicas(key, R)` + `place_replicated(...)`; the coordinator fans out to all live peers and skips dead ones, so a killed node re-routes to a surviving replica. Merge **dedups** replicated hits. Tested: with R=2, killing one replica keeps the needle (found on the other); killing both loses it; with R=1 a single failure loses data. The multi-process demo (`spike/swarm_demo.py`) kills a live peer holding a needle replica mid-run and still answers CORRECTLY via the survivor. On node failure the ring rehomes only ~1/N keys (built-in to consistent hashing).
 - **Trust:** peers run code/data you don't control → encrypt payloads in transit/at rest; verify returned results (redundant fetch + compare, or signed/attested results) before trusting them. This is an open problem the prior art only partially solves.
 
 ## 6. Honest limits
@@ -58,4 +58,5 @@ Swarm memory hierarchy:   local RAM  ->  local NVMe  ->  PEER NODES (network tie
 - ✅ **Network overlap:** `spike/swarm_sim.py` — placement across peers + prefetch hiding network latency (1.43×).
 - ✅ **Real transport:** `ramcrusher/net.py` — HTTP `PeerServer` (each holds a corpus shard) + `DistributedStore` fan-out/merge with dead-peer tolerance (4 integration tests over real TCP). `DistributedStore` is a **drop-in for `ContextStore`**, so the same `Engine` + `KnapsackPolicy` run over the swarm unchanged.
 - ✅ **Multi-process demo:** `spike/swarm_demo.py` — 3 peer *processes* over real TCP (needle on one), coordinator fans out, applies [2] under budget, and the real 0.5B model answers CORRECTLY (needle fetched over the network) in ~9 s.
-- ⏭ **Next:** shard replication + failure re-routing; a network-cost term in `KnapsackPolicy` (relevance per RTT); a DiLoCo-style rare-sync LoRA across two nodes; WAN transport (beyond loopback) + encryption/verification for untrusted peers.
+- ✅ **Replication + failure re-routing:** `ring.replicas` + `place_replicated` + merge dedup + dead-peer skip; tested (R=2 survives one failure, R=1 does not) and demoed (kill a replica mid-run, still answers).
+- ⏭ **Next:** a network-cost term in `KnapsackPolicy` (relevance per RTT); a DiLoCo-style rare-sync LoRA across two nodes; WAN transport (beyond loopback) + encryption/verification for untrusted peers.

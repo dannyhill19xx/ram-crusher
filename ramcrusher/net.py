@@ -78,6 +78,9 @@ class PeerServer:
         self._httpd.serve_forever()
 
     def stop(self):
+        if getattr(self, "_closed", False):
+            return                                 # idempotent
+        self._closed = True
         self._httpd.shutdown()
         self._httpd.server_close()
         if self._thread:
@@ -104,8 +107,13 @@ class DistributedStore:
             return []
         with ThreadPoolExecutor(max_workers=len(self.peer_urls)) as ex:
             batches = ex.map(lambda u: self._ask(u, query, k), self.peer_urls)
-        merged = [cs for batch in batches for cs in batch]
-        merged.sort(key=lambda cs: cs[1], reverse=True)
+        # dedup replicated chunks (same text from >1 replica), keeping the max score
+        best = {}
+        for batch in batches:
+            for c, s in batch:
+                if c.text not in best or s > best[c.text][1]:
+                    best[c.text] = (c, s)
+        merged = sorted(best.values(), key=lambda cs: cs[1], reverse=True)
         return merged[:k]
 
     def retrieve(self, query, k=5):

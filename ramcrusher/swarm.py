@@ -49,5 +49,32 @@ class ConsistentHashRing:
         idx = bisect.bisect(self._sorted, self._hash(key)) % len(self._sorted)
         return self._ring[self._sorted[idx]]
 
+    def replicas(self, key, n):
+        """Return up to `n` DISTINCT nodes owning `key`: the primary (route) plus
+        the next distinct physical nodes clockwise. Capped at the node count."""
+        if not self._sorted:
+            raise ValueError("empty ring: no nodes")
+        m = len(self._sorted)
+        start = bisect.bisect(self._sorted, self._hash(key)) % m
+        out, seen = [], set()
+        for j in range(m):
+            node = self._ring[self._sorted[(start + j) % m]]
+            if node not in seen:
+                seen.add(node)
+                out.append(node)
+                if len(out) == n:
+                    break
+        return out
+
     def nodes(self):
         return sorted(self._nodes)
+
+
+def place_replicated(shard_ids, ring, replication=2):
+    """Assign each shard to `replication` distinct nodes (primary + replicas).
+    Returns node -> [shard_ids]. Under churn, only the affected shards rehome."""
+    placement = {}
+    for sid in shard_ids:
+        for node in ring.replicas(sid, replication):
+            placement.setdefault(node, []).append(sid)
+    return placement

@@ -46,3 +46,29 @@ def test_empty_ring_raises():
     import pytest
     with pytest.raises(ValueError):
         ConsistentHashRing([]).route("x")
+
+
+def test_replicas_are_distinct_and_primary_matches_route():
+    r = ConsistentHashRing(["A", "B", "C", "D"], vnodes=128)
+    reps = r.replicas("shard7", 3)
+    assert len(reps) == 3
+    assert len(set(reps)) == 3                     # distinct physical nodes
+    assert reps[0] == r.route("shard7")            # primary is the route target
+
+
+def test_replicas_capped_at_node_count():
+    r = ConsistentHashRing(["A", "B"], vnodes=64)
+    assert set(r.replicas("x", 5)) == {"A", "B"}   # can't exceed available nodes
+
+
+def test_place_replicated_covers_every_shard_R_times():
+    from ramcrusher.swarm import place_replicated
+    r = ConsistentHashRing(["A", "B", "C"], vnodes=128)
+    shards = [f"s{i}" for i in range(12)]
+    placement = place_replicated(shards, r, replication=2)   # node -> [shard_ids]
+    owners = {}
+    for node, sids in placement.items():
+        for sid in sids:
+            owners.setdefault(sid, set()).add(node)
+    for sid in shards:
+        assert len(owners[sid]) == 2               # every shard on exactly 2 distinct nodes
