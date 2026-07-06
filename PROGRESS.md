@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 96 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 101 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -53,12 +53,13 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ### Native core & delivery layer ([native/](native/), [jvm/](jvm/))
 - **Query-aware paged-attention kernel ported to C** ([ramcrusher_kv.c](native/ramcrusher_kv.c)): the validated `kvpages` top-k selection, built to a shared lib with `zig cc` and **parity-tested against the Python reference** (`tests/test_native_kv.py` — same pages, same attention, atol 1e-2).
+- **The native kernel drives a REAL model — selection quality verified** ([sparse_attn.py](ramcrusher/sparse_attn.py), [docs](docs/real-model-sparse-kv.md)). Patching Qwen2.5-0.5B's (real weights) decode attention so the C kernel selects KV pages every step: query-aware **Quest** (top-k + sink + recent) reproduces the dense model's next-token decisions — **100% top-1 argmax agreement, KL≈0** — and recalls the correct needle, selecting only **9.7–24.7% of KV pages**; a budget-matched **StreamingLLM** control (no query-aware middle) diverges at depth 0.15 (top-1 33%, KL 1.96), isolating query-awareness as the mechanism. Adversarially checked (metric audit + claim-skeptic + independent fresh reproduction). **Quality only — this prototype re-reads 100% of the cache, so it saves no RAM/latency; that awaits the in-graph port.**
 - **`@ContextStore` + Panama FFM runs end-to-end on JDK 26.** The SDK doesn't just compile — `Example` ingests a corpus and gets the answer back **from native code** over FFM (`rc_open→rc_ingest→rc_answer`, observed `48213`). The native core driven here is a *stub* (trivial retrieval) proving the JVM↔native round-trip; the real core swaps in the parity-tested kernel + a llama.cpp model.
 
 ## 4. Honest limits (what is NOT done)
 
 - **Maturity: TRL ~3–4** (proof-of-concept / component validation) — *not* a shippable product.
-- **Native attention-kernel core:** the top-k selection kernel is ported to C and parity-tested ([ramcrusher_kv.c](native/ramcrusher_kv.c)), but the true v1 hot path — wiring it into a **llama.cpp** attention graph on a real model's decode ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)) — is not built.
+- **Native attention-kernel core:** the top-k kernel is ported to C, parity-tested, and shown to preserve a real model's decisions ([ramcrusher_kv.c](native/ramcrusher_kv.c), [sparse_attn.py](ramcrusher/sparse_attn.py)) — but only as a **PyTorch quality prototype that re-reads 100% of the cache (no RAM/latency win)**. The true v1 hot path — the same selection as an in-graph **llama.cpp/ggml** op on a real decode ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)) — is deferred effort (needs cmake + a C++ toolchain; hook points identified), and is what would deliver the actual memory/latency benefit.
 - **Hybrid** proven at toy scale only; **3B/7B LoRA** not run (needs HF weights + RAM beyond 16 GB); **MeZO** at real scale is prohibitively slow on CPU.
 - **JVM SDK runs against a *stub* native core**, not the real engine: the FFM round-trip is proven end-to-end, but `rc_answer` does trivial retrieval, not paged-KV decode over a model.
 - **Swarm:** WAN/TLS/NAT and **Sybil-resistance** are unsolved (open research); trust is reactive.
@@ -66,7 +67,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ## 5. Maturity & roadmap (TRL 4 → 7)
 
-1. **Native v1 hot path** — the `kvpages` top-k kernel is ported to C and parity-tested; next is wiring it into a llama.cpp fork's attention graph (spec ready) → real interactive long-context on cheap hardware.
+1. **Native v1 hot path** — the `kvpages` top-k kernel is ported to C, parity-tested, and shown to preserve a real model's decisions (quality); next is wiring it into a llama.cpp/ggml attention graph (spec ready, hook points identified) so it runs on a real decode and **actually saves KV bytes/latency** → real interactive long-context on cheap hardware.
 2. **Quality at scale** — RULER/NoLiMa/agentic evals on 7B+ through the engine; ship the "rot-aware" budget controller.
 3. **Hybrid core** — SSM + retrieval heads at real scale to close the speed↔recall tradeoff.
 4. **Swarm hardening** — TLS/NAT, Sybil-resistance, a real 2-machine deployment.
@@ -76,8 +77,9 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 96 tests
+python -m pytest -q                 # 101 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
+PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
 python -m calc.cli                  # feasibility model + roofline figures
 # demos need a GGUF (see README): python -m ramcrusher.cli ; python -m spike.quality_eval <model>
 ```
