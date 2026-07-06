@@ -12,6 +12,9 @@ same Engine + [2] policy run over the swarm unchanged.
 import hashlib
 import hmac
 import json
+import os
+import ssl
+import subprocess
 import threading
 import urllib.parse
 import urllib.request
@@ -19,6 +22,22 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
+
+def gen_self_signed_cert(dirpath):
+    """Generate an ephemeral self-signed cert for 127.0.0.1 via the openssl CLI
+    (no `cryptography` dep). Returns (cert_path, key_path). For adding TLS
+    confidentiality to the swarm transport (HMAC already gives integrity; TLS adds
+    encryption-in-transit — SWARM.md §5). Production would use real CA-issued certs."""
+    cert = os.path.join(dirpath, "peer_cert.pem")
+    key = os.path.join(dirpath, "peer_key.pem")
+    env = {k: v for k, v in os.environ.items() if k != "OPENSSL_CONF"}   # ignore a stale conf path
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert,
+         "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1",
+         "-addext", "subjectAltName=IP:127.0.0.1"],
+        check=True, capture_output=True, env=env)
+    return cert, key
 
 
 def sign(secret, text):
@@ -38,11 +57,18 @@ class RemoteChunk:
 
 
 class PeerServer:
-    def __init__(self, store, host="127.0.0.1", port=0, secret=None):
+    def __init__(self, store, host="127.0.0.1", port=0, secret=None, tls=None):
         self.store = store
         self.secret = secret                       # owner key; host=0.0.0.0 to serve on the WAN
         self._httpd = ThreadingHTTPServer((host, port), self._handler())
         self.port = self._httpd.server_address[1]
+        self._scheme = "http"
+        if tls is not None:                        # tls = (cert_path, key_path) -> TLS transport
+            cert, key = tls
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            self._httpd.socket = ctx.wrap_socket(self._httpd.socket, server_side=True)
+            self._scheme = "https"
         self._thread = None
 
     def _handler(self):
@@ -81,7 +107,7 @@ class PeerServer:
 
     @property
     def url(self):
-        return f"http://127.0.0.1:{self.port}"
+        return f"{self._scheme}://127.0.0.1:{self.port}"
 
     def start(self):
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
@@ -103,16 +129,21 @@ class PeerServer:
 
 
 class DistributedStore:
-    def __init__(self, peer_urls, timeout=2.0, secret=None, reputation=None):
+    def __init__(self, peer_urls, timeout=2.0, secret=None, reputation=None, cafile=None):
         self.peer_urls = list(peer_urls)
         self.timeout = timeout
         self.secret = secret                           # if set, verify every hit's owner signature
         self.reputation = reputation                   # if set, down-weight hits by peer credibility
+        self._ssl = None
+        if cafile is not None:                         # trust the peers' (self-signed) TLS cert
+            ctx = ssl.create_default_context(cafile=cafile)
+            ctx.check_hostname = False                 # self-signed for an IP; chain still verified vs cafile
+            self._ssl = ctx
 
     def _ask(self, url, query, k):
         try:
             req = f"{url}/retrieve?query={urllib.parse.quote(query)}&k={k}"
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as r:
                 data = json.load(r)
             w = self.reputation.weight(url) if self.reputation else 1.0
             out = []
