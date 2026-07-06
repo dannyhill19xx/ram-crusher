@@ -223,6 +223,17 @@ Setup: ~1900-token NIAH with a **distractor** (vault code `91473` vs archive dec
 
 **Honest limits:** single 0.5B model, one needle/one distractor, n=1 greedy runs (deterministic, not a statistical rate); fidelity is teacher-forced over ~10 decode steps atop a **dense** prefill. Decisively, this is a **PyTorch/numpy quality prototype that saves no RAM/latency** — the systems thesis (memory/bandwidth on cheap CPU) stays untested until the deferred in-graph ggml port exists. What it *does* establish: the **selection policy** RAM Crusher's hot path depends on preserves a real model's output — validated through a native kernel and adversarially checked (independent fresh reproduction + metric audit + claim-skeptic; see `docs/real-model-sparse-kv.md`).
 
+### Phase 10 — KV offload to NVMe: load only the query-critical pages (`ramcrusher/kv_offload.py`, `spike/kv_offload.py`)
+
+Phase 9 proved the selection preserves the model's output (*accuracy*). This phase is the *systems* half: hold the KV on a storage tier and read only the selected pages. `OffloadedPagedKV` writes cold pages to a `ShardStore` (real files, via `prefetch_iter` for overlap), keeps per-page key bounds + the sink/recent window resident in RAM, and per query scores pages from the RAM-resident bounds → top-k → loads only those from the store.
+
+**Measured (8 tests + `spike/kv_offload.py`):**
+- **Systems accounting (128K-token context, one head):** per-decode-step store read **1.95%** of KV (fixed at k pages, independent of n_kv); steady RAM resident **1.27%** of KV (bounds + hot). So per-step store traffic is ~constant in k, and residency is a small *fraction* of the KV.
+- **Paging correctness:** parity-tested — attend-over-selected == numpy full-softmax on a planted needle; hot pages cost **0** store bytes; store reads == exactly the selected cold pages' bytes (no double-count, prefetch included).
+- **The query-selected cold pages are load-bearing:** on real Qwen2.5-0.5B K/V (24 layers, head 0, k=.25), per-head cos-to-full averages **0.980**, and adding the store-loaded top-k pages over a resident-only window improves per-head fidelity by **+0.12 mean (up to +1.08)** — the cold pages do real work, not just the free window.
+
+**Honest limits (audited):** residency is a fixed *fraction* (~1/page_size for bounds) — it still grows linearly in absolute bytes with context, on top of an O(npages) per-step selection cost, so it is **not O(1) RAM**. Per-head top-k reproduces peaked heads (cos→1) but approximates diffuse heads poorly per-head; model-**level** fidelity is the Phase 9 result. Nothing here exceeded RAM, so **"no swap" is projected, not observed**; `ShardStore` is any disk (OS page cache may serve reads), so bytes are an accounting proxy; bounds are computed at build (O(1)/token maintenance is design intent, unbuilt); not wired into a model's decode loop.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.
@@ -231,7 +242,7 @@ The spike confirms the reframed verdict from FEASIBILITY.md with hardware eviden
 
 - **Tiny models only** (0.5B / 1.6B) and **N ≤ 16K**, not 1M — bounded by 16 GB RAM. The *shape* is validated; extrapolation to 1M is still model-based.
 - **No quality measurement.** RULER / NoLiMa / IFEval-under-compression (FEASIBILITY §9 step 3) not run — this spike is throughput/scaling only. The context-rot and eviction-quality claims remain literature-backed, not locally reproduced.
-- **No offload prototype.** The highest-value bet (Quest+InfLLM+LMCache-style top-k KV over NVMe, §9 step 2) was not built — needs more RAM/time.
+- **Offload prototype: mechanism built + accounted, not yet end-to-end.** Quest+InfLLM+LMCache-style top-k KV over a NVMe store now exists (`ramcrusher/kv_offload.py`, Phase 10) with measured byte/RAM reduction and parity-tested paging — but it is a KV-attention-layer benchmark, not wired into a model's decode loop, and no >RAM run / swap event was actually triggered (swap-avoidance is projected).
 - **No hybrid** (SSM + attention heads) and **no JVM/FFM boundary micro-benchmark** (§9 step 5).
 - **Size-mismatched** dense (0.5B) vs RWKV (1.6B) — the flat-vs-declining *shape* is size-independent, but absolute crossover would shift with matched sizes.
 - Absolute tok/s reflect one weak 8-core box; a normal desktop would be several× faster (shape unchanged).
