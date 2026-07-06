@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 121 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 124 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -43,6 +43,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 - **Transport:** real HTTP peers + fan-out; a **multi-process demo** answers over real TCP.
 - **Resilience:** shard replication + re-routing — R=2 survives a node death (tested; a chaos demo kills a replica mid-run and still answers correctly).
 - **Trust:** HMAC-signed content rejects forgeries; **spot-check probes + reputation** derate a lying peer and down-weight its content.
+- **Confidentiality (TLS):** the peer transport can run over **TLS** (`PeerServer(tls=…)` ssl-wraps the socket, ephemeral openssl self-signed cert; `DistributedStore(cafile=…)` verifies) — tested: https served, a plaintext client is rejected, and TLS composes with the HMAC integrity. Adds encryption-in-transit to the swarm; **NAT traversal (needs 2 real hosts) and Sybil-resistance remain open**.
 - **Network-aware selection:** relevance-per-RTT (fetch only what's worth the round-trip).
 - **Distributed training (DiLoCo):** rare sync matched frequent-sync accuracy at **25× less communication**; real 494M converged with only **~16.5 MB** of adapter deltas crossing the wire vs a 2 GB base.
 
@@ -81,7 +82,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 121 tests
+python -m pytest -q                 # 124 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
 pip install cmake ninja && ZIG=$(command -v zig) LLAMA_CPP=/path/to/llama.cpp sh native/build_llamacpp.sh  # build llama.cpp from source with zig
