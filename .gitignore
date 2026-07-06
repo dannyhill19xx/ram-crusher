@@ -10,3 +10,7 @@ spike/results/*.json
 spike/*.log
 *.stackdump
 jvm/out/
+native/*.dll
+native/*.so
+native/*.o
+native/*.obj
