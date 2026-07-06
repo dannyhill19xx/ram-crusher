@@ -121,10 +121,9 @@ not DRAM traffic; "dense" is the analytical KV-cache-read-once baseline):
   on stale bounds → wrong pages → silent divergence (no crash). **Default is rescan,
   which is immune** (recomputes from live K). Bound state is process-global keyed by
   layer only → single-context prototype, not safe across concurrent/reused contexts.
-- **Correctness: one case, not "accuracy preserved".** A single greedy NIAH decode
-  (one needle/value/position, one 0.5B GQA model, `-fa off`) reproduces the dense
-  answer `91473`; maintain and rescan are **bit-identical** (proven — monotone
-  min/max over an append-only sequence), and both matched dense here (an n=1
-  selection outcome, not implied by bound exactness). No perplexity / multi-needle /
-  sampling / multi-model.
+- **Correctness: single greedy needle, but across 3 model scales.** A single greedy
+  NIAH decode reproduces the dense answer `91473` on **0.5B, 3B, AND 7B** GGUFs
+  (selectivity ~11%, bytes-moved ~30% at all three — so not a small-model artifact);
+  maintain and rescan are **bit-identical** (proven). Still n=1 per model (one
+  needle/value/position, `-fa off`); no perplexity / multi-needle / sampling.
 - Applies only to the clean decode case; all other paths fall back to dense.
