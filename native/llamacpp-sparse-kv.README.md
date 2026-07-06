@@ -7,8 +7,9 @@ validated in PyTorch (`ramcrusher/sparse_attn.py`, `docs/real-model-sparse-kv.md
 
 **Verified:** built from source on a GPU-less Windows box with `zig` (see
 `build_llamacpp.sh`); on Qwen2.5-0.5B-Instruct-Q4_K_M the patched `llama-cli`
-returns the **same needle answer as dense** while the attention attends only
-**~10.7%** (k=.10) / **~24%** (k=.25) of KV positions.
+returns the **same needle answer as dense**. Each query head attends only
+**~10.7%** (k=.10) / **~24%** (k=.25) of KV positions, and with maintained bounds
+the op moves **~29% of the KV bytes dense would** at k=.10 (GQA-honest, below).
 
 ## What it does
 
@@ -23,8 +24,15 @@ the op does not fire and llama.cpp's dense path handles it. The op:
 3. selects the top-k pages + the attention-sink page + a recent window,
 4. runs streaming-softmax attention over only those pages.
 
+Bound handling has two modes: **rescan (default, always correct)** recomputes each
+page's min/max from live K every step (immune to in-place KV mutation and reuse);
+**maintain (`RC_KV_MAINTAIN=1`, opt-in)** folds only the new token's key each step
+(O(1)/token) — faster but valid ONLY for a single monotonically-growing sequence
+(see preconditions below). The op runs single-threaded (`n_tasks=1`) so cross-step
+state needs no locking within one context.
+
 Enabled/tuned by env vars (dense when unset):
-`RC_KV_TOPK=1 RC_KV_PAGE=32 RC_KV_KFRAC=0.25 RC_KV_RECENT=2 RC_KV_SINK=1 RC_KV_STATS=1`.
+`RC_KV_TOPK=1 RC_KV_PAGE=32 RC_KV_KFRAC=0.10 RC_KV_RECENT=2 RC_KV_SINK=1 RC_KV_MAINTAIN=1 RC_KV_STATS=1`.
 
 ## Apply + build + run
 
@@ -40,33 +48,55 @@ RC_KV_TOPK=1 RC_KV_KFRAC=0.10 RC_KV_STATS=1 \
   -st --no-display-prompt --temp 0 -n 8 -fa off
 # -> same answer as dense; stderr reports attention selectivity ~10.7%
 ```
-`-fa off` forces the non-flash path the op hooks. Stats printed at exit:
+`-fa off` forces the non-flash path. Stats at exit (k=.10, RC_KV_MAINTAIN=1,
+~5 decode steps over an ~1.9k-token context):
 ```
-attention selectivity   : 10.7% of KV positions attended (sel/dense) [MEASURED]
-prototype total reads   : 60.7% of dense, incl. per-step bound recompute over all K [MEASURED]
-PROJECTED (not measured): ~10.7% reads with O(1)/token maintained bounds + cold-page offload
+bounds=MAINTAINED (opt-in; fold new tokens)
+per-query-head selectivity: 10.7% of positions attended (logical)
+KV bytes moved vs dense   : 29.0% = union-of-selected-pages(18.9%) + bound-fold(10.0%)
+(dense = KV cache read once per KV head; GQA dilutes sparsity across a query group)
 ```
-Read these precisely: **10.7% is *selectivity*** (fraction of positions attended),
-**not** bytes read. The prototype's actual traffic is **60.7% of dense** (a ~39%
-reduction, from skipping cold-page V only; K is read *more* than dense because all
-of it is rescanned for bounds each step). The **~10.7% reads** line is a
-**projection**, not a measurement — it requires the two unbuilt pieces below.
+Read precisely (these are **logical element read-counts over RAM-resident K/V**,
+not DRAM traffic; "dense" is the analytical KV-cache-read-once baseline):
+- **10.7% selectivity** = positions a *single* query head attends.
+- **29.0% KV bytes moved** is the honest bandwidth figure: dense reads the KV cache
+  **once per KV head** (GQA broadcast), so the op must move the **union** of pages
+  selected across a KV head's 7 query heads — **18.9%** (GQA dilutes the 10.7% by
+  ~1.8×) — plus the **bound-fold (10.0%)**, a one-time prefill fold amortized over
+  this short (~5-token) generation (→ lower with more tokens; at k=.25 → union 43.9%).
+- **Maintained bounds are the win:** `RC_KV_MAINTAIN=0` (rescan all K every step)
+  gives **68.9%** (bound-fold 50%); maintaining brings it to **29.0%** (bound-fold
+  10%). Both give the **same answer** (incremental min/max is bit-identical to
+  rescan → identical selection).
 
 ## Honest scope (what this is and is NOT)
 
-- **Correctness on a real model: shown for one case, not "accuracy preserved".**
-  A single greedy NIAH decode (one needle/position, one 0.5B model, `-fa off`)
-  reproduces the dense answer `91473` at k=.10 and k=.25. This shows the selection
-  is *lossless for this case* — it is an anecdote (n=1), not a perplexity /
-  multi-needle / sampling / multi-model result.
-- **Not a wall-clock win yet.** The op is scalar C++ (per-element, with fp16→fp32
-  conversion), so it is *slower* than ggml's SIMD dense path even reading fewer
-  cells. The result is **algorithmic**: the attention only needs ~10–24% of KV
-  positions to reproduce the model's output.
-- **No net bandwidth saving yet.** Per-page bounds are recomputed from all K each
-  step (→ 60.7% total reads). The real win needs bounds **maintained** O(1)/token
-  (→ ~10.7%) and **cold pages offloaded** to NVMe (skip loading unselected pages).
-  Those, plus a vectorized kernel, are the next increment
-  (`docs/superpowers/specs/native-kv-offload.md`).
-- Tested on one 0.5B model, single stream, greedy. Applies only to the clean
-  decode case; all other paths fall back to dense automatically.
+- **Bytes-moved: ~29% of dense at k=.10 (logical). Wall-clock win: NONE yet.** 29%
+  is the memory-bound metric that matters (tok/s ≈ bandwidth / bytes-per-token) but
+  it is a self-instrumented *logical* K/V element count over RAM-resident data, not
+  DRAM traffic, and the op is **single-threaded (`n_tasks=1`) scalar C++** — *slower*
+  than ggml's multi-threaded SIMD dense path. A latency win needs a vectorized,
+  parallel kernel.
+- **GQA dilutes query-aware sparsity.** One query head attends 10.7% of positions,
+  but dense reads the KV once per *KV* head, so the honest cost is the **union** of
+  the 7 grouped heads' selections — 18.9% at k=.10 (~1.8×). A real limitation of
+  per-query-head selection under grouped-query attention.
+- **RAM residency NOT reduced (slightly increased).** KV stays in llama.cpp's in-RAM
+  buffer; maintained bounds *add* a small per-layer buffer. Holding a *>RAM* context
+  needs the KV physically **offloaded to NVMe** — prototyped standalone
+  (`ramcrusher/kv_offload.py`: 1.95% store-read / 1.27% RAM at 128K), NOT fused here
+  (needs a disk-backed KV cache in llama.cpp; see the spec).
+- **Maintain preconditions (else silently wrong — stale bounds):** maintained bounds
+  equal a rescan ONLY if already-folded K cells never change. Violated by **RoPE
+  context-shift, KV defrag, SWA eviction, cross-sequence context reuse** — the reset
+  guards (shrink / dim-change) do not detect these → `RC_KV_MAINTAIN=1` would select
+  on stale bounds → wrong pages → silent divergence (no crash). **Default is rescan,
+  which is immune** (recomputes from live K). Bound state is process-global keyed by
+  layer only → single-context prototype, not safe across concurrent/reused contexts.
+- **Correctness: one case, not "accuracy preserved".** A single greedy NIAH decode
+  (one needle/value/position, one 0.5B GQA model, `-fa off`) reproduces the dense
+  answer `91473`; maintain and rescan are **bit-identical** (proven — monotone
+  min/max over an append-only sequence), and both matched dense here (an n=1
+  selection outcome, not implied by bound exactness). No perplexity / multi-needle /
+  sampling / multi-model.
+- Applies only to the clean decode case; all other paths fall back to dense.

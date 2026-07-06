@@ -25,13 +25,16 @@ graph. Two things were established this session:
    win requires selecting pages from per-page key bounds and **gathering only those
    K/V pages BEFORE `kq = ggml_mul_mat(k,q)`** — a mask applied *after* the matmul
    saves nothing (K was already read). So the selection runs as a
-   `ggml_custom_4d(q,k,v,kq_mask)` op: on the real Qwen2.5-0.5B GGUF the patched
-   `llama-cli` **reproduces the dense needle answer (`91473`) at k=.10/.25** while
-   the attention attends only **~10.7%** of KV positions; unsupported cases
-   (quantized KV, ALiBi, flash…) fall back to dense (verified + guarded after an
-   adversarial audit). It is an *accuracy* result — the op is scalar and rescans
-   all K for bounds each step (measured traffic **60.7%** of dense); the ~10.7%
-   reads + latency win need maintained bounds + NVMe offload (spec:
+   `ggml_custom_4d(q,k,v,kq_mask)` op with **maintained per-page bounds** (fold new
+   tokens O(1)/token): on the real Qwen2.5-0.5B GGUF the patched `llama-cli`
+   **reproduces the dense needle answer (`91473`) at k=.10/.25**, each query head
+   attending **~10.7%** of positions; unsupported cases (quantized KV, ALiBi, flash…)
+   fall back to dense (verified + guarded after three adversarial audits). Maintained
+   bounds cut the op's **KV bytes moved to 29.0% of dense** at k=.10 (from 68.9%
+   rescan). Honest, GQA-aware: dense reads KV once per KV head, so the real cost is
+   the *union* of a query group's selections — **18.9%** (GQA dilutes 10.7% by ~1.8×)
+   — plus an amortizing bound-fold. Logical read-counts, single-threaded scalar (no
+   wall-clock win), RAM not reduced (that needs the NVMe offload fused in; spec:
    [native-kv-offload.md](superpowers/specs/native-kv-offload.md)).
 
 Pending that op, we verified the question we *can* verify here — does the
