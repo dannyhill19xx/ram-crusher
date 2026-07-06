@@ -234,6 +234,21 @@ Phase 9 proved the selection preserves the model's output (*accuracy*). This pha
 
 **Honest limits (audited):** residency is a fixed *fraction* (~1/page_size for bounds) — it still grows linearly in absolute bytes with context, on top of an O(npages) per-step selection cost, so it is **not O(1) RAM**. Per-head top-k reproduces peaked heads (cos→1) but approximates diffuse heads poorly per-head; model-**level** fidelity is the Phase 9 result. Nothing here exceeded RAM, so **"no swap" is projected, not observed**; `ShardStore` is any disk (OS page cache may serve reads), so bytes are an accounting proxy; bounds are computed at build (O(1)/token maintenance is design intent, unbuilt); not wired into a model's decode loop.
 
+### Phase 11 — a generational, liveness-aware KV collector ("GC for the context") (`ramcrusher/gc_collector.py`, `spike/gc_collector.py`)
+
+Reframing [1]+[2]+[3b] as a generational GC: keep the recent window + attention-sink hard-resident, let high-liveness (H2O accumulated-attention) pages survive by being evicted *last*, tier cold pages to NVMe (`ShardStore`), and recall them on demand when a later query selects them — all under the never-swap budget. Collection is **reversible** (a wrong liveness estimate is a quality dip, not a crash), because LLM context has no hard reference graph.
+
+Measured on real Qwen2.5-0.5B attention (head 0, budget = 40 % of pages), per layer, vs a **sink+recent-only baseline** (the ablation that isolates the collector's cold-page recall):
+
+| layer | evict/recall | baseline | collector | gain |
+|---|---|---|---|---|
+| 0 (local) | 131/95 | 1.000 | 0.926 | −0.073 |
+| 4 (local) | 345/309 | 1.000 | 0.999 | −0.001 |
+| 20 (retrieval) | 41/5 | 0.966 | 0.984 | +0.018 |
+| **23 (retrieval)** | **36/0** | **0.875** | **0.962** | **+0.088** |
+
+**Findings (honest):** (1) **never-swap held on every layer** (resident ≤ budget, asserted). (2) **Value is head-dependent** — on local/recency heads (baseline≈1.0) the collector only adds *churn* and can hurt; on **retrieval heads** it recovers the distant needed pages (layer 23: 0.875→0.962 with **0 recalls** — clean generational separation). (3) **Churn ratio diagnoses fit** (low recall/evict = the collector keeps the right pages; high = thrashing) → apply it *selectively per head*. Limits: "budget" is a **logical resident-page cap, not measured RSS**; one head/prompt per cell; cosine is lenient; not wired into a decode loop. See [docs/gc-collector.md](docs/gc-collector.md).
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

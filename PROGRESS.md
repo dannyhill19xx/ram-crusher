@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 109 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 116 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -55,6 +55,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 - **Query-aware paged-attention kernel ported to C** ([ramcrusher_kv.c](native/ramcrusher_kv.c)): the validated `kvpages` top-k selection, built to a shared lib with `zig cc` and **parity-tested against the Python reference** (`tests/test_native_kv.py` — same pages, same attention, atol 1e-2).
 - **The native kernel drives a REAL model — selection quality verified** ([sparse_attn.py](ramcrusher/sparse_attn.py), [docs](docs/real-model-sparse-kv.md)). Patching Qwen2.5-0.5B's (real weights) decode attention so the C kernel selects KV pages every step: query-aware **Quest** (top-k + sink + recent) reproduces the dense model's next-token decisions — **100% top-1 argmax agreement, KL≈0** — and recalls the correct needle, selecting only **9.7–24.7% of KV pages**; a budget-matched **StreamingLLM** control (no query-aware middle) diverges at depth 0.15 (top-1 33%, KL 1.96), isolating query-awareness as the mechanism. Adversarially checked (metric audit + claim-skeptic + independent fresh reproduction).
 - **The selection runs IN-GRAPH inside llama.cpp, with maintained bounds** ([llamacpp-sparse-kv.patch](native/llamacpp-sparse-kv.patch), [README](native/llamacpp-sparse-kv.README.md)). A `ggml_custom_4d(q,k,v,kq_mask)` op in `build_attn_mha` does select-then-gather at decode; the patched `llama-cli` (built from source with `zig`) **reproduces the dense needle answer (`91473`) at k=.10/.25 on the real Qwen2.5-0.5B GGUF**, each query head attending **~10.7%** of positions; unsupported cases (quantized KV, ALiBi, flash…) fall back to dense (audited + guarded). **Maintained per-page bounds** (fold new tokens O(1)/token vs rescanning all K) cut the op's **KV bytes moved from 68.9% → 29.0% of dense** at k=.10, bit-identical selection to rescan. Three adversarial audits corrected real bugs (silent-garbage on quantized/ALiBi → gated; stale bounds under context-shift → maintain opt-in, rescan default always-correct; per-layer scale) and forced a **GQA-honest metric**: dense reads KV once per KV head, so the honest cost is the *union* of a query group's selections — **18.9%** at k=.10 (GQA dilutes ~1.8×). **Honest:** logical read-counts (not DRAM), single-threaded scalar (no wall-clock win), RAM not reduced.
+- **Generational "GC for the context"** ([gc_collector.py](ramcrusher/gc_collector.py), [docs](docs/gc-collector.md)) — reframes [1]+[2]+[3b] as a generational collector: recent+sink hard-resident, high-liveness (H2O attention) pages survive by being evicted last, cold pages tier to NVMe and are **recalled on demand** (reversible — a wrong liveness estimate is a quality dip, not a crash), all under the never-swap budget. On real Qwen2.5-0.5B attention the **never-swap cap held on every layer**, and value is **head-dependent** (measured, honest): on retrieval heads query-aware collection recovers distant pages (layer 23: sink+recent-only 0.875 → collector 0.962, +0.088, **0 recalls** = clean generational split), on local/recency heads it only adds churn. "Budget" is a *logical* resident-page cap, not measured RSS; not wired into a decode loop.
 - **`@ContextStore` + Panama FFM runs end-to-end on JDK 26.** The SDK doesn't just compile — `Example` ingests a corpus and gets the answer back **from native code** over FFM (`rc_open→rc_ingest→rc_answer`, observed `48213`). The native core driven here is a *stub* (trivial retrieval) proving the JVM↔native round-trip; the real core swaps in the parity-tested kernel + a llama.cpp model.
 
 ## 4. Honest limits (what is NOT done)
@@ -78,7 +79,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 109 tests
+python -m pytest -q                 # 116 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
 pip install cmake ninja && ZIG=$(command -v zig) LLAMA_CPP=/path/to/llama.cpp sh native/build_llamacpp.sh  # build llama.cpp from source with zig
