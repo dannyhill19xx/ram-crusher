@@ -4,6 +4,11 @@
  * never-swap budget, [2] query-aware selection, [3a] compute). Weights + KV live
  * off-heap / mmap'd, invisible to the JVM GC. Calls are COARSE (a whole answer)
  * to amortize the FFM boundary — never per-token. See ARCHITECTURE.md.
+ *
+ * NOTE: the novel hot-path kernel (paged-KV query-aware top-k selection) is
+ * already implemented and parity-tested in ramcrusher_kv.{h,c} (build.sh); this
+ * rc_* API is the higher-level context boundary that a full native core (which
+ * also wires in a llama.cpp-style model) would expose.
  */
 #ifndef RAMCRUSHER_H
 #define RAMCRUSHER_H

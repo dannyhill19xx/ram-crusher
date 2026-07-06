@@ -1,6 +1,6 @@
 # Native KV-page offload — design spec (v1 hot path)
 
-**Status:** design spec for a native engineer. Not implemented here (no C/CUDA toolchain on the dev box, and it lives inside llama.cpp's attention). The *algorithm* is validated in Python — `ramcrusher/kvpages.py` + `spike/kvpages_demo.py`: query-aware top-k page selection recovers **full-attention quality (cos 1.000) touching 1/32 of tokens and reading 16× fewer bytes**. This spec is how to make that real on the decode hot path.
+**Status:** the **core kernel is now implemented in C and parity-tested** — `native/ramcrusher_kv.{h,c}` (build with `native/build.sh` via `zig cc`; `tests/test_native_kv.py` verifies it matches `ramcrusher/kvpages.py` to float tolerance — same pages selected, same top-k & full attention). So the novel algorithm is real, compiled native code, not just Python. **What remains** is wiring this kernel into a llama.cpp fork's attention graph (below) so it runs on a real model's decode hot path. The algorithm is validated in Python too (`spike/kvpages_demo.py`: full-attention quality at 1/32 tokens, 16× fewer bytes).
 
 ## Goal
 Attend over a KV cache far larger than RAM by loading, per decode step, only the **top-k query-critical pages** (Quest/InfLLM), with cold pages offloaded to NVMe. Turns the bandwidth wall (SPIKE.md) from fatal into adequate for long-context *interactive* decode on cheap hardware — the FEASIBILITY §3 white-space.
