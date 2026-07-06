@@ -14,4 +14,7 @@ native/*.dll
 native/*.so
 native/*.o
 native/*.obj
+native/*.lib
+native/*.pdb
+native/*.exp
 corpus.txt
