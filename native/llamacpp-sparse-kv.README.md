@@ -32,7 +32,35 @@ page's min/max from live K every step (immune to in-place KV mutation and reuse)
 state needs no locking within one context.
 
 Enabled/tuned by env vars (dense when unset):
-`RC_KV_TOPK=1 RC_KV_PAGE=32 RC_KV_KFRAC=0.10 RC_KV_RECENT=2 RC_KV_SINK=1 RC_KV_MAINTAIN=1 RC_KV_STATS=1`.
+`RC_KV_TOPK=1 RC_KV_PAGE=32 RC_KV_KFRAC=0.10 RC_KV_RECENT=2 RC_KV_SINK=1 RC_KV_MAINTAIN=1 RC_KV_STATS=1`,
+plus **`RC_KV_DISK=<dir>`** to put the KV cache on disk (below).
+
+## Disk-backed KV cache (`RC_KV_DISK=<dir>`)
+
+Independently of the op, `RC_KV_DISK=<dir>` places the KV cache tensors in a
+**writable memory-mapped file** on `<dir>` (via `mmap`/`MapViewOfFile` +
+`ggml_backend_cpu_buffer_from_ptr` + `ggml_tallocr`, views handled by
+`ggml_backend_view_init`) instead of anonymous RAM — so the KV is physically
+backed by the storage tier. **Verified:** the patched `llama-cli` generates the
+correct needle (`91473`) with a ~384 MiB `rckv_<pid>_0.bin` on disk, and the FULL
+stack (`RC_KV_DISK` + `RC_KV_TOPK` + maintained bounds) co-runs correctly (same
+`91473`, op stats print together).
+
+**Honest scope — this is plumbing + a structural property, NOT a measured capacity win:**
+- **RSS is NOT reduced here.** A `MAP_SHARED` file mapping's pages still live in
+  the OS page cache (RAM) until reclaimed; nothing induced memory pressure, no
+  explicit eviction (`madvise(DONTNEED)`/`DiscardVirtualMemory`) is done, and the
+  eager `buffer_clear(0)` faults every page once at init. No `>RAM` context was run.
+- **The structural property (real, in-principle):** because the KV is *file*-backed,
+  under pressure the OS reclaims its **clean** pages back to the file — **not to
+  swap** (the F3 cliff for anonymous memory). But dirty (recently-written) KV pages
+  still cost NVMe write-back, and the OS — not the app — decides what to reclaim, so
+  "no swap" ≠ "no I/O" and the working-set bound only holds with query-aware touch
+  (`RC_KV_MAINTAIN=1`; the rescan default re-reads all K and faults every page back).
+- **Prototype limits:** the mapping/handles + the on-disk file are leaked for process
+  lifetime (fine for `llama-cli`; a server would accumulate them — needs unlink +
+  eviction). Realising a measured bounded-RAM `>RAM` context needs explicit cold-page
+  eviction + a real `>RAM` run.
 
 ## Apply + build + run
 
