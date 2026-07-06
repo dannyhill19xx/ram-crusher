@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 93 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 96 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -51,21 +51,22 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 - The achievable path is **adaptation**: **real 0.5B LoRA on CPU** (0.11% trainable, loss 2.56→0.04, learned a new fact); **MeZO forward-only** training (no gradients → training memory = inference memory).
 - Synthesis: **"RAM Crusher for training"** — tier optimizer state to NVMe with prefetch overlap (measured), and DiLoCo across nodes.
 
-### Delivery layer ([jvm/](jvm/))
-- `@ContextStore` + Panama FFM binding over a native core; **compiles cleanly on JDK 26** (`javac 26.0.1`). Valid, current Java-26 FFM code.
+### Native core & delivery layer ([native/](native/), [jvm/](jvm/))
+- **Query-aware paged-attention kernel ported to C** ([ramcrusher_kv.c](native/ramcrusher_kv.c)): the validated `kvpages` top-k selection, built to a shared lib with `zig cc` and **parity-tested against the Python reference** (`tests/test_native_kv.py` — same pages, same attention, atol 1e-2).
+- **`@ContextStore` + Panama FFM runs end-to-end on JDK 26.** The SDK doesn't just compile — `Example` ingests a corpus and gets the answer back **from native code** over FFM (`rc_open→rc_ingest→rc_answer`, observed `48213`). The native core driven here is a *stub* (trivial retrieval) proving the JVM↔native round-trip; the real core swaps in the parity-tested kernel + a llama.cpp model.
 
 ## 4. Honest limits (what is NOT done)
 
 - **Maturity: TRL ~3–4** (proof-of-concept / component validation) — *not* a shippable product.
-- **Native attention-kernel core** (the true v1 hot path inside llama.cpp) — design spec only ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)); needs a C/CUDA build.
+- **Native attention-kernel core:** the top-k selection kernel is ported to C and parity-tested ([ramcrusher_kv.c](native/ramcrusher_kv.c)), but the true v1 hot path — wiring it into a **llama.cpp** attention graph on a real model's decode ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)) — is not built.
 - **Hybrid** proven at toy scale only; **3B/7B LoRA** not run (needs HF weights + RAM beyond 16 GB); **MeZO** at real scale is prohibitively slow on CPU.
-- **JVM SDK compiles but doesn't run** (no native `libramcrusher` — no C toolchain here).
+- **JVM SDK runs against a *stub* native core**, not the real engine: the FFM round-trip is proven end-to-end, but `rc_answer` does trivial retrieval, not paged-KV decode over a model.
 - **Swarm:** WAN/TLS/NAT and **Sybil-resistance** are unsolved (open research); trust is reactive.
 - No users, no head-to-head prod benchmark vs vLLM/LMCache, no GTM.
 
 ## 5. Maturity & roadmap (TRL 4 → 7)
 
-1. **Native v1 hot path** — implement the validated `kvpages` top-k selection inside a llama.cpp fork (spec ready) → real interactive long-context on cheap hardware.
+1. **Native v1 hot path** — the `kvpages` top-k kernel is ported to C and parity-tested; next is wiring it into a llama.cpp fork's attention graph (spec ready) → real interactive long-context on cheap hardware.
 2. **Quality at scale** — RULER/NoLiMa/agentic evals on 7B+ through the engine; ship the "rot-aware" budget controller.
 3. **Hybrid core** — SSM + retrieval heads at real scale to close the speed↔recall tradeoff.
 4. **Swarm hardening** — TLS/NAT, Sybil-resistance, a real 2-machine deployment.
@@ -75,7 +76,8 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 93 tests
+python -m pytest -q                 # 96 tests
+(cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 python -m calc.cli                  # feasibility model + roofline figures
 # demos need a GGUF (see README): python -m ramcrusher.cli ; python -m spike.quality_eval <model>
 ```
