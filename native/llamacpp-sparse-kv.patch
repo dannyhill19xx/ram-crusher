@@ -291,3 +291,111 @@ index dc41d66..71c735f 100644
      // split the batch into streams if needed
      const auto n_stream = k->ne[3];
  
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 12bf5c3..473601d 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -5,14 +5,66 @@
+ #include "llama-model.h"
+ #include "llama-context.h"
+ 
++#include "ggml-alloc.h"
++
+ #include <algorithm>
+ #include <cassert>
+ #include <cmath>
+ #include <cstring>
++#include <cstdlib>
++#include <cstdio>
+ #include <limits>
+ #include <map>
+ #include <stdexcept>
+ 
++// ===================== RAM Crusher: disk-backed KV cache =====================
++// When RC_KV_DISK=<dir> is set, the KV cache tensors are placed in a WRITABLE
++// memory-mapped file on that path instead of anonymous RAM, so the KV physically
++// lives on the storage tier. Combined with the sparse-KV op (RC_KV_TOPK), decode
++// touches only the query-selected pages, so only those need be resident. This is
++// the RAM Crusher thesis: a context whose KV exceeds RAM lives on NVMe; RAM holds
++// a bounded working set. The mapping is leaked for process lifetime (KV lives
++// until the process exits in llama-cli); ggml_backend_cpu_buffer_from_ptr does
++// not own/free the pointer.
++namespace {
++#ifdef _WIN32
++extern "C" {
++    __declspec(dllimport) void *        __stdcall CreateFileA(const char*, unsigned long, unsigned long, void*, unsigned long, unsigned long, void*);
++    __declspec(dllimport) void *        __stdcall CreateFileMappingA(void*, void*, unsigned long, unsigned long, unsigned long, const char*);
++    __declspec(dllimport) void *        __stdcall MapViewOfFile(void*, unsigned long, unsigned long, unsigned long, size_t);
++    __declspec(dllimport) int           __stdcall CloseHandle(void*);
++    __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
++}
++static unsigned rc_pid() { return (unsigned) GetCurrentProcessId(); }
++static void * rc_kv_disk_map(const char * path, size_t size) {
++    // GENERIC_READ|WRITE=0xC0000000, CREATE_ALWAYS=2, FILE_ATTRIBUTE_NORMAL=0x80
++    void * fh = CreateFileA(path, 0xC0000000u, 0, nullptr, 2, 0x80, nullptr);
++    if (fh == (void*)(intptr_t)-1) return nullptr;
++    // PAGE_READWRITE=4; size split hi/lo; FILE_MAP_ALL_ACCESS=0xF001F
++    void * mh = CreateFileMappingA(fh, nullptr, 4, (unsigned long)(size >> 32), (unsigned long)(size & 0xffffffffu), nullptr);
++    if (!mh) { CloseHandle(fh); return nullptr; }
++    void * p = MapViewOfFile(mh, 0xF001Fu, 0, 0, size);   // maps whole file
++    if (!p) { CloseHandle(mh); CloseHandle(fh); return nullptr; }
++    return p;   // leaks fh/mh on success (KV lives for process lifetime)
++}
++#else
++} // namespace
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
++namespace {
++static unsigned rc_pid() { return (unsigned) getpid(); }
++static void * rc_kv_disk_map(const char * path, size_t size) {
++    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
++    if (fd < 0) return nullptr;
++    if (ftruncate(fd, (off_t) size) != 0) { close(fd); return nullptr; }
++    void * p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (p == MAP_FAILED) { close(fd); return nullptr; }
++    return p;   // leak fd on success (process lifetime)
++}
++#endif
++} // namespace
++
+ static bool ggml_is_power_of_2(int n) {
+     return (n & (n - 1)) == 0;
+ }
+@@ -296,7 +348,35 @@ llama_kv_cache::llama_kv_cache(
+                 t->buffer = buf; // set dummy buffer for KV cache so that the backend scheduler won't try to allocate it
+             }
+         } else {
+-            buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
++            const char * rc_disk = std::getenv("RC_KV_DISK");
++            buf = nullptr;
++            if (rc_disk && *rc_disk && ggml_backend_buft_is_host(buft)) {
++                // place the KV tensors in a writable mmap'd file on the storage tier
++                const size_t align = ggml_backend_buft_get_alignment(buft);
++                size_t total = align;   // slack; only real (non-view) tensors consume space
++                for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) {
++                    if (t->view_src == nullptr && t->data == nullptr) total += GGML_PAD(ggml_nbytes(t), align);
++                }
++                static int rc_idx = 0;
++                char path[1200];
++                // pid in the name so concurrent processes can't share/clobber one file
++                snprintf(path, sizeof(path), "%s/rckv_%u_%d.bin", rc_disk, rc_pid(), rc_idx++);
++                void * ptr = rc_kv_disk_map(path, total);
++                if (ptr) {
++                    buf = ggml_backend_cpu_buffer_from_ptr(ptr, total);
++                    ggml_tallocr talloc = ggml_tallocr_new(buf);
++                    for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) {
++                        if (t->data != nullptr) continue;               // already placed
++                        if (t->view_src == nullptr) ggml_tallocr_alloc(&talloc, t);   // real tensor -> mmap'd file
++                        else                        ggml_backend_view_init(t);        // view into an already-placed tensor
++                    }
++                    LLAMA_LOG_INFO("%s: KV cache MMAP'd to disk: %s (%.2f MiB on the storage tier)\n",
++                            __func__, path, total/1024.0/1024.0);
++                }
++            }
++            if (!buf) {
++                buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real (RAM) buffer
++            }
+         }
+         if (!buf) {
+             throw std::runtime_error("failed to allocate buffer for kv cache");
