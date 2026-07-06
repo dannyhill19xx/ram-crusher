@@ -1,0 +1,235 @@
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index dc41d66..821fc12 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2372,6 +2372,194 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+     return pos_bias;
+ }
+ 
++// ===================== RAM Crusher: query-aware sparse KV =====================
++// Experimental in-graph Quest/InfLLM op (enabled by env RC_KV_TOPK). At a decode
++// step (n_tokens==1, non-flash, no MLA/sinks/softcap) it replaces full attention
++// with attention over only the top-k query-critical KV pages (+ attention-sink
++// page + a recent window), selected from per-page key min/max bounds.
++// PROTOTYPE: per-page bounds are recomputed from K in-op (reads all K each step);
++// the systems win (skipping reads) needs bounds maintained incrementally + cold
++// pages offloaded. What this proves: in-graph query-aware selection preserves a
++// real model's output, and how few KV pages the attention actually needs.
++// See docs/real-model-sparse-kv.md and docs/superpowers/specs/native-kv-offload.md.
++#include <atomic>
++#include <vector>
++#include <mutex>
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++
++namespace {
++struct rc_kv_cfg {
++    bool  enabled = false, sink = true, stats = false, dbg = false;
++    int   page = 32, recent = 2;
++    float kfrac = 0.25f, scale = 0.0f;
++    std::atomic<uint64_t> sel{0}, full{0}, bound{0}, steps{0};
++};
++rc_kv_cfg      g_rc;
++std::once_flag g_rc_once;
++std::atomic<int> g_rc_dumped{0};
++
++void rc_kv_init() {
++    const char * e = std::getenv("RC_KV_TOPK");
++    g_rc.enabled = e && *e && std::strcmp(e, "0") != 0;
++    if (const char * p = std::getenv("RC_KV_PAGE"))   g_rc.page   = std::atoi(p);
++    if (const char * r = std::getenv("RC_KV_RECENT")) g_rc.recent = std::atoi(r);
++    if (const char * s = std::getenv("RC_KV_SINK"))   g_rc.sink   = std::atoi(s) != 0;
++    if (const char * f = std::getenv("RC_KV_KFRAC"))  g_rc.kfrac  = (float) std::atof(f);
++    g_rc.stats = std::getenv("RC_KV_STATS")  != nullptr;
++    g_rc.dbg   = std::getenv("RC_KV_DEBUG")  != nullptr;
++    if (g_rc.stats) {
++        std::atexit([]() {
++            const double s = (double) g_rc.sel.load(), f = (double) g_rc.full.load(), b = (double) g_rc.bound.load();
++            fprintf(stderr,
++                "[rc-kv] decode-steps=%llu\n"
++                "        attention selectivity  : %.1f%% of KV positions attended (sel/dense) [MEASURED]\n"
++                "        prototype total reads  : %.1f%% of dense, incl. per-step bound recompute over all K [MEASURED]\n"
++                "        PROJECTED (not measured): ~%.1f%% reads with O(1)/token maintained bounds + cold-page offload\n",
++                (unsigned long long) g_rc.steps.load(),
++                f ? 100.0 * s / f : 0.0,
++                f ? 100.0 * (s + b) / f : 0.0,
++                f ? 100.0 * s / f : 0.0);
++        });
++    }
++}
++
++inline float rc_getf(const void * base, int64_t off, enum ggml_type t) {
++    return t == GGML_TYPE_F32
++        ? *(const float *)((const char *) base + off)
++        : ggml_fp16_to_fp32(*(const ggml_fp16_t *)((const char *) base + off));
++}
++
++// dst = dup(q): ne = [head_dim, n_head, n_tokens]; q:[hd,n_head,n_tok], k:[hd,n_hkv,n_kv].
++// v layout depends on v_trans: true -> ne=[n_kv, hdv, n_hkv]; false -> ne=[hdv, n_hkv, n_kv].
++void rc_sparse_attn_forward(struct ggml_tensor * dst, int ith, int nth, void * ud) {
++    const rc_kv_cfg * cfg = (const rc_kv_cfg *) ud;
++    const struct ggml_tensor * q    = dst->src[0];
++    const struct ggml_tensor * k    = dst->src[1];
++    const struct ggml_tensor * v    = dst->src[2];
++    const struct ggml_tensor * mask = dst->src[3];
++    if (cfg->dbg && g_rc_dumped.fetch_add(1) == 0) {
++        fprintf(stderr, "[rc-kv] q=[%lld %lld %lld] k=[%lld %lld %lld] v=[%lld %lld %lld] mask=[%lld %lld] maskdata=%p vtrans=%d\n",
++            (long long)q->ne[0],(long long)q->ne[1],(long long)q->ne[2],
++            (long long)k->ne[0],(long long)k->ne[1],(long long)k->ne[2],
++            (long long)v->ne[0],(long long)v->ne[1],(long long)v->ne[2],
++            (long long)mask->ne[0],(long long)mask->ne[1], (void*)mask->data, (int)(v->nb[1] > v->nb[2]));
++    }
++    const bool    vt  = v->nb[1] > v->nb[2];               // derived in-op (no shared global)
++    const int64_t hd = q->ne[0], n_h = q->ne[1], n_tok = q->ne[2];
++    const int64_t n_hkv = k->ne[1], n_kv_alloc = k->ne[2];
++    const int64_t hdv = vt ? v->ne[2] : v->ne[0];
++    const int     grp = (int) (n_h / n_hkv);
++    const int     P   = cfg->page;
++    const float   scale = cfg->scale;
++
++    // V layout: v_trans -> ne=[n_kv, n_head_kv, head_dim_v]; else [head_dim_v, n_head_kv, n_kv].
++    auto vget = [&](int64_t c, int64_t j, int64_t kvh) -> float {
++        const int64_t off = vt ? (j * v->nb[0] + kvh * v->nb[1] + c * v->nb[2])
++                               : (c * v->nb[0] + kvh * v->nb[1] + j * v->nb[2]);
++        return rc_getf(v->data, off, v->type);
++    };
++    // mask value for (kv position j, token t): 0 = attend, -inf = masked/future.
++    auto mget = [&](int64_t j, int64_t t) -> float {
++        return *(const float *)((const char *) mask->data + t * mask->nb[1] + j * mask->nb[0]);
++    };
++
++    // valid KV length per token (contiguous at decode): largest j+1 with finite mask.
++    // Bound the scan by BOTH the mask's kv dimension and the K cache extent.
++    const int64_t n_scan = std::min<int64_t>(mask ? mask->ne[0] : n_kv_alloc, n_kv_alloc);
++    std::vector<int64_t> Lt(n_tok, 0);
++    if (mask && mask->data) {
++        for (int64_t t = 0; t < n_tok; ++t) {
++            int64_t L = 0;
++            for (int64_t j = 0; j < n_scan; ++j) if (std::isfinite(mget(j, t))) L = j + 1;
++            Lt[t] = L;
++        }
++    }
++
++    std::vector<float> qv(hd), acc(hdv), est;
++    std::vector<int>   pages;
++    std::vector<char>  keep;
++    uint64_t loc_sel = 0, loc_full = 0, loc_bound = 0, loc_steps = 0;
++
++    for (int64_t h = ith; h < n_h; h += nth) {
++        const int64_t kvh = h / grp;
++        const char * qh = (const char *) q->data + h   * q->nb[1];
++        const char * kh = (const char *) k->data + kvh * k->nb[1];
++        for (int64_t t = 0; t < n_tok; ++t) {
++            const int64_t n_kv = Lt[t];
++            if (n_kv <= 0) {   // all-masked / null-mask column: zero the output row (dst is uninitialized)
++                float * z = (float *) dst->data + h * hd + t * hd * n_h;
++                for (int64_t c = 0; c < hdv; ++c) z[c] = 0.0f;
++                continue;
++            }
++            const int64_t npg = (n_kv + P - 1) / P;
++            int kk = (int) std::lround(cfg->kfrac * (double) npg);
++            kk = kk < 1 ? 1 : (kk > npg ? (int) npg : kk);
++            est.assign(npg, 0.0f); pages.resize(npg); keep.assign(npg, 0);
++            for (int64_t c = 0; c < hd; ++c)
++                qv[c] = rc_getf(qh, t * q->nb[2] + c * q->nb[0], q->type);
++            // Quest criticality: per-page upper bound from per-dim key min/max
++            for (int64_t p = 0; p < npg; ++p) {
++                const int64_t j0 = p * P, j1 = std::min<int64_t>(j0 + P, n_kv);
++                float e = 0.0f;
++                for (int64_t c = 0; c < hd; ++c) {
++                    float mn = INFINITY, mx = -INFINITY;
++                    for (int64_t j = j0; j < j1; ++j) {
++                        const float kc = rc_getf(kh, j * k->nb[2] + c * k->nb[0], k->type);
++                        mn = kc < mn ? kc : mn; mx = kc > mx ? kc : mx;
++                    }
++                    e += qv[c] >= 0.0f ? qv[c] * mx : qv[c] * mn;
++                }
++                est[p] = e;
++            }
++            for (int64_t p = 0; p < npg; ++p) pages[p] = (int) p;
++            std::partial_sort(pages.begin(), pages.begin() + kk, pages.end(),
++                              [&](int a, int b) { return est[a] > est[b]; });
++            for (int i = 0; i < kk; ++i) keep[pages[i]] = 1;
++            if (cfg->sink) keep[0] = 1;
++            for (int r = 1; r <= cfg->recent && npg - r >= 0; ++r) keep[npg - r] = 1;
++            // streaming softmax over kept, valid positions
++            float m = -INFINITY, denom = 0.0f;
++            std::fill(acc.begin(), acc.end(), 0.0f);
++            int64_t nsel = 0;
++            for (int64_t p = 0; p < npg; ++p) {
++                if (!keep[p]) continue;
++                const int64_t j0 = p * P, j1 = std::min<int64_t>(j0 + P, n_kv);
++                for (int64_t j = j0; j < j1; ++j) {
++                    if (!std::isfinite(mget(j, t))) continue;
++                    float s = 0.0f;
++                    for (int64_t c = 0; c < hd; ++c)
++                        s += qv[c] * rc_getf(kh, j * k->nb[2] + c * k->nb[0], k->type);
++                    s *= scale;
++                    const float nm = s > m ? s : m;
++                    const float corr = expf(m - nm), w = expf(s - nm);
++                    denom = denom * corr + w;
++                    for (int64_t c = 0; c < hdv; ++c) acc[c] = acc[c] * corr + w * vget(c, j, kvh);
++                    m = nm;
++                    ++nsel;
++                }
++            }
++            const float inv = denom > 0.0f ? 1.0f / denom : 0.0f;
++            float * out = (float *) dst->data + h * hd + t * hd * n_h;
++            for (int64_t c = 0; c < hdv; ++c) out[c] = acc[c] * inv;
++            loc_sel   += (uint64_t) nsel  * (hd + hdv);
++            loc_full  += (uint64_t) n_kv  * (hd + hdv);
++            loc_bound += (uint64_t) n_kv  * hd;              // K read to (re)compute per-page bounds
++            ++loc_steps;
++        }
++    }
++    if (cfg->stats) {
++        g_rc.sel.fetch_add(loc_sel, std::memory_order_relaxed);
++        g_rc.full.fetch_add(loc_full, std::memory_order_relaxed);
++        g_rc.bound.fetch_add(loc_bound, std::memory_order_relaxed);
++        g_rc.steps.fetch_add(loc_steps, std::memory_order_relaxed);
++    }
++}
++} // namespace
++// =================== end RAM Crusher sparse KV ===============================
++
+ ggml_tensor * llm_graph_context::build_attn_mha(
+          ggml_tensor * q,
+          ggml_tensor * k,
+@@ -2384,6 +2572,35 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+                  int   il) const {
+     const bool v_trans = v->nb[1] > v->nb[2];
+ 
++    // RAM Crusher: query-aware sparse-KV attention for the clean decode case.
++    {
++        std::call_once(g_rc_once, rc_kv_init);
++        const bool rc_flash = cparams.flash_attn && kq_b == nullptr;
++        const int64_t rc_nstream = k->ne[3];
++        const int64_t rc_hdv = v_trans ? v->ne[2] : v->ne[0];
++        if (g_rc.enabled && !rc_flash && n_tokens == 1 && rc_nstream == 1 &&
++            kq_b == nullptr && v_mla == nullptr && sinks == nullptr && kq_mask != nullptr &&
++            kq_mask->type == GGML_TYPE_F32 && q->type == GGML_TYPE_F32 &&
++            (k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_F32) &&
++            (v->type == GGML_TYPE_F16 || v->type == GGML_TYPE_F32) &&
++            hparams.f_max_alibi_bias == 0.0f &&
++            !hparams.attn_soft_cap && arch != LLM_ARCH_GROK && q->ne[0] == rc_hdv) {
++            // NOTE: g_rc.scale is uniform across layers for supported models
++            // (kq_scale = 1/sqrt(head_dim)); this shared-global is only valid under
++            // that assumption. v_trans is derived inside the op from v->nb.
++            g_rc.scale = kq_scale;
++            ggml_tensor * args[4] = { q, k, v, kq_mask };
++            ggml_tensor * kqv = ggml_custom_4d(ctx0, q->type, q->ne[0], q->ne[1], q->ne[2], q->ne[3],
++                                               args, 4, rc_sparse_attn_forward, GGML_N_TASKS_MAX, &g_rc);
++            ggml_tensor * cur = ggml_cont_2d(ctx0, kqv, kqv->ne[0]*kqv->ne[1], kqv->ne[2]*kqv->ne[3]);
++            if (!cparams.offload_kqv) {
++                ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
++            }
++            ggml_build_forward_expand(gf, cur);
++            return cur;
++        }
++    }
++
+     // split the batch into streams if needed
+     const auto n_stream = k->ne[3];
+ 

@@ -20,13 +20,19 @@ graph. Two things were established this session:
    `llama-cli.exe` was built on this GPU-less box (`native/build_llamacpp.sh`) and
    answered a needle correctly on the real Qwen2.5-0.5B GGUF at ~66 tok/s. So the
    earlier "no C++ toolchain" framing is retired.
-2. **The remaining op is genuine graph work, not a mask add.** Reading
-   `llm_graph_context::build_attn_mha` (`src/llama-graph.cpp`) shows the bandwidth
+2. **The in-graph op is now built** (`../native/llamacpp-sparse-kv.patch`). Reading
+   `llm_graph_context::build_attn_mha` (`src/llama-graph.cpp`) showed the bandwidth
    win requires selecting pages from per-page key bounds and **gathering only those
    K/V pages BEFORE `kq = ggml_mul_mat(k,q)`** — a mask applied *after* the matmul
-   saves nothing (K was already read). That select-then-gather is exactly what
-   `ramcrusher_kv.c` does; wiring it in is a custom-op/graph-restructuring task
-   (spec: [native-kv-offload.md](superpowers/specs/native-kv-offload.md)).
+   saves nothing (K was already read). So the selection runs as a
+   `ggml_custom_4d(q,k,v,kq_mask)` op: on the real Qwen2.5-0.5B GGUF the patched
+   `llama-cli` **reproduces the dense needle answer (`91473`) at k=.10/.25** while
+   the attention attends only **~10.7%** of KV positions; unsupported cases
+   (quantized KV, ALiBi, flash…) fall back to dense (verified + guarded after an
+   adversarial audit). It is an *accuracy* result — the op is scalar and rescans
+   all K for bounds each step (measured traffic **60.7%** of dense); the ~10.7%
+   reads + latency win need maintained bounds + NVMe offload (spec:
+   [native-kv-offload.md](superpowers/specs/native-kv-offload.md)).
 
 Pending that op, we verified the question we *can* verify here — does the
 **selection policy** keep a real model's answers? — on a real model in PyTorch.
