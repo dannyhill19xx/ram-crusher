@@ -18,3 +18,5 @@ native/*.lib
 native/*.pdb
 native/*.exp
 corpus.txt
+
+vendor/

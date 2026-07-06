@@ -13,17 +13,23 @@ native-kernel routing), [`spike/real_model_sparse_kv.py`](../spike/real_model_sp
 ## Why this, and not the llama.cpp port
 
 The true v1 hot path is this selection running inside a llama.cpp/ggml attention
-graph. That is **deferred effort, not a hard block**: it needs `cmake`
-(pip-installable) plus a C++ toolchain not set up on this box (`zig c++` compiles
-C++, and `llama-cpp-python` here is prebuilt DLLs with no vendored source). The
-exact ggml hook points are known — `llm_graph_context::build_attn_mha`,
-`ggml_soft_max_ext` / `ggml_flash_attn_ext`, and the `kq_mask` fill in
-`set_input_kq_mask_impl` (`src/llama-graph.cpp`, `src/llama-kv-cache.cpp`): compute
-per-page key min/max bounds → Quest top-k → additive −∞ mask on non-selected KV
-before softmax.
+graph. Two things were established this session:
 
-So we ran the question we *can* verify here — does the **selection policy** keep a
-real model's answers? — on a real model in PyTorch.
+1. **The platform is not blocked — llama.cpp builds AND runs here.** Using only
+   `zig` (bundled clang/lld/llvm-ar) + pip-installed `cmake`/`ninja`, a from-source
+   `llama-cli.exe` was built on this GPU-less box (`native/build_llamacpp.sh`) and
+   answered a needle correctly on the real Qwen2.5-0.5B GGUF at ~66 tok/s. So the
+   earlier "no C++ toolchain" framing is retired.
+2. **The remaining op is genuine graph work, not a mask add.** Reading
+   `llm_graph_context::build_attn_mha` (`src/llama-graph.cpp`) shows the bandwidth
+   win requires selecting pages from per-page key bounds and **gathering only those
+   K/V pages BEFORE `kq = ggml_mul_mat(k,q)`** — a mask applied *after* the matmul
+   saves nothing (K was already read). That select-then-gather is exactly what
+   `ramcrusher_kv.c` does; wiring it in is a custom-op/graph-restructuring task
+   (spec: [native-kv-offload.md](superpowers/specs/native-kv-offload.md)).
+
+Pending that op, we verified the question we *can* verify here — does the
+**selection policy** keep a real model's answers? — on a real model in PyTorch.
 
 ## Scope — quality only, NO systems claim
 

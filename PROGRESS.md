@@ -59,7 +59,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 ## 4. Honest limits (what is NOT done)
 
 - **Maturity: TRL ~3–4** (proof-of-concept / component validation) — *not* a shippable product.
-- **Native attention-kernel core:** the top-k kernel is ported to C, parity-tested, and shown to preserve a real model's decisions ([ramcrusher_kv.c](native/ramcrusher_kv.c), [sparse_attn.py](ramcrusher/sparse_attn.py)) — but only as a **PyTorch quality prototype that re-reads 100% of the cache (no RAM/latency win)**. The true v1 hot path — the same selection as an in-graph **llama.cpp/ggml** op on a real decode ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)) — is deferred effort (needs cmake + a C++ toolchain; hook points identified), and is what would deliver the actual memory/latency benefit.
+- **Native attention-kernel core:** the top-k kernel is ported to C, parity-tested, and shown to preserve a real model's decisions ([ramcrusher_kv.c](native/ramcrusher_kv.c), [sparse_attn.py](ramcrusher/sparse_attn.py)) — but only as a **PyTorch quality prototype that re-reads 100% of the cache (no RAM/latency win)**. The **llama.cpp platform is proven** (built + ran a from-source `llama-cli` here with `zig`+cmake, [build_llamacpp.sh](native/build_llamacpp.sh)); the true v1 hot path — the same selection as an in-graph **select-then-gather ggml op** on a real decode ([native-kv-offload.md](docs/superpowers/specs/native-kv-offload.md)) — is the remaining coding task and is what delivers the actual memory/latency benefit.
 - **Hybrid** proven at toy scale only; **3B/7B LoRA** not run (needs HF weights + RAM beyond 16 GB); **MeZO** at real scale is prohibitively slow on CPU.
 - **JVM SDK runs against a *stub* native core**, not the real engine: the FFM round-trip is proven end-to-end, but `rc_answer` does trivial retrieval, not paged-KV decode over a model.
 - **Swarm:** WAN/TLS/NAT and **Sybil-resistance** are unsolved (open research); trust is reactive.
@@ -80,6 +80,7 @@ pip install -r requirements.txt
 python -m pytest -q                 # 101 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
+pip install cmake ninja && ZIG=$(command -v zig) LLAMA_CPP=/path/to/llama.cpp sh native/build_llamacpp.sh  # build llama.cpp from source with zig
 python -m calc.cli                  # feasibility model + roofline figures
 # demos need a GGUF (see README): python -m ramcrusher.cli ; python -m spike.quality_eval <model>
 ```

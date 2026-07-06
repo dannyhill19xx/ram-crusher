@@ -1,13 +1,20 @@
 # Native KV-page offload — design spec (v1 hot path)
 
-**Status:** the **core kernel is now implemented in C and parity-tested** — `native/ramcrusher_kv.{h,c}` (build with `native/build.sh` via `zig cc`; `tests/test_native_kv.py` verifies it matches `ramcrusher/kvpages.py` to float tolerance — same pages selected, same top-k & full attention). So the novel algorithm is real, compiled native code, not just Python. **What remains** is wiring this kernel into a llama.cpp fork's attention graph (below) so it runs on a real model's decode hot path. The algorithm is validated in Python too (`spike/kvpages_demo.py`: full-attention quality at 1/32 tokens, 16× fewer bytes).
+**Status:** three of the four gates are now closed.
+1. **Core kernel — implemented in C and parity-tested** (`native/ramcrusher_kv.{h,c}`; `tests/test_native_kv.py` matches `ramcrusher/kvpages.py`).
+2. **Selection quality — verified on a REAL model** (`ramcrusher/sparse_attn.py`, `spike/real_model_sparse_kv.py`, [docs](../../real-model-sparse-kv.md)): the kernel drives Qwen2.5-0.5B's decode attention; Quest (top-k+sink+recent) reproduces the dense model's next-token decisions (100% top-1, KL≈0) selecting ~10–25% of KV pages, and a budget-matched StreamingLLM control fails where the needle is distant — isolating query-awareness. (PyTorch, quality-only: it re-reads 100% of the cache, so no bytes/latency saved — that's what the in-graph op below delivers.)
+3. **Build platform — PROVEN, not blocked** (`native/build_llamacpp.sh`): llama.cpp builds AND runs from source on this GPU-less box using only `zig` (bundled clang/lld/llvm-ar) + pip `cmake`/`ninja`; the self-built `llama-cli.exe` answered a needle correctly on the real Qwen2.5-0.5B GGUF at ~66 tok/s.
+4. **What remains — the select-then-gather ggml op** (below), on the now-proven platform.
+
+**Key insight from reading the graph (do NOT skip):** a mask applied *after* `kq = ggml_mul_mat(k,q)` saves **zero** bandwidth — ggml already read all of K to compute `kq`. The bandwidth win requires selecting pages from the cheap per-page key **bounds** and **gathering only those K/V pages BEFORE the matmul** (what `ramcrusher_kv.c` does). This is graph restructuring / a custom op, not a mask add.
 
 ## Goal
 Attend over a KV cache far larger than RAM by loading, per decode step, only the **top-k query-critical pages** (Quest/InfLLM), with cold pages offloaded to NVMe. Turns the bandwidth wall (SPIKE.md) from fatal into adequate for long-context *interactive* decode on cheap hardware — the FEASIBILITY §3 white-space.
 
-## Where it hooks (llama.cpp)
-- **KV cache:** `llama_kv_cache_unified` stores per-layer K and V (K stored **post-RoPE** for most archs — page bounds must be computed on the stored, rotated K, which is fine: Quest scores the cached K directly).
-- **Attention build:** the KQV computation in the graph builder (`llm_build_kqv` / `build_attn`). Today it computes scores over *all* cached tokens. The change: insert a **page-selection step** before the full KQ·softmax·(·V).
+## Where it hooks (llama.cpp — confirmed against current master, built here)
+- **Attention build:** `llm_graph_context::build_attn_mha` in `src/llama-graph.cpp` — computes `kq = ggml_mul_mat(ctx0, k, q)` then `ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, ...)` (or `ggml_flash_attn_ext`). Insert the **select-then-gather** BEFORE the matmul (see key insight above), not a mask after it.
+- **KV mask fill (host-side):** `set_input_kq_mask_impl` in `src/llama-kv-cache.cpp` writes 0 (keep) / −∞ (drop) per KV cell — but it is query-*position* based; query-*value* criticality must be plumbed in (or done in-graph).
+- **KV cache:** the unified KV cache stores per-layer K and V (K **post-RoPE** for most archs — page bounds computed on the stored, rotated K, which is fine: Quest scores the cached K directly).
 
 ## Data structures (add to the KV cache)
 - Partition each layer's KV into **pages** of `P` tokens (e.g. P=128; matches `kvpages.py`).
