@@ -264,6 +264,18 @@ Every prior phase's "budget" was a *logical* resident-page cap; this measures ac
 
 **Honest (audit-corrected):** at these sizes (< 16 GB RAM) the evicted shards live in the **reclaimable OS page cache** — still physical RAM, but *clean file cache* the OS drops without swap, unlike anonymous KV which swaps (the F3 distinction). psutil RSS excludes the page cache, so this measures the **process working set** is bounded, **not** that data left physical RAM. A KV **> physical RAM** was not run (disk/time), so "never swaps at >RAM" remains the extrapolation of this measured bounding. Synthetic K/V (measures RAM, not fidelity); not wired into llama.cpp's decode loop (that needs in-graph cold-page eviction). Together with the disk-backed KV (`RC_KV_DISK`) and the collector, these are the pieces of the >RAM hot path; the measured claim is bounded-working-set, and the swap-avoidance is the file-backed-vs-anonymous extrapolation.
 
+### Phase 14 — the in-graph sparse-KV op scales to 3B and 7B (`native/llamacpp-sparse-kv.patch`)
+
+The in-graph query-aware op (Phase 9–12) was validated on 0.5B; here it runs on the real **3B and 7B** GGUFs (zig-built `llama-cli`, same patch), NIAH with a distractor, dense vs sparse (k=.10, maintained bounds):
+
+| model | dense | sparse k=.10 | per-head selectivity | KV bytes moved (union + bound-fold) |
+|---|---|---|---|---|
+| 0.5B | `91473` | `91473` | 10.7% | 29.0% (18.9% + 10.0%) |
+| 3B | `91473` | `91473` | 11.2% | 30.1% (20.1% + 10.0%) |
+| 7B | `91473` | `91473` | 11.8% | 31.9% (21.9% + 10.0%) |
+
+**The op preserves the correct answer across 9.5× model scale** (0.5B→7B), with a **consistent** selectivity (~11%) and GQA-diluted bytes-moved (~30%) profile. So the query-aware sparse-KV mechanism is not a small-model artifact — it holds at 7B. (Same honest caveats as Phase 9/11: single greedy NIAH needle; logical read-counts; scalar op = no wall-clock win. The slight union growth 18.9→21.9% tracks the models' head counts.)
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.
