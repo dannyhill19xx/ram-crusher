@@ -30,7 +30,9 @@ public final class RamCrusher implements AutoCloseable {
     private final MethodHandle rcClose;
 
     public RamCrusher(String modelPath, long budgetBytes, int k) {
-        SymbolLookup lib = SymbolLookup.libraryLookup(System.mapLibraryName("ramcrusher"), arena);
+        // -Drc.lib=/abs/path/to/ramcrusher.dll (default: resolve "ramcrusher" via the OS loader)
+        String rcLib = System.getProperty("rc.lib", System.mapLibraryName("ramcrusher"));
+        SymbolLookup lib = SymbolLookup.libraryLookup(rcLib, arena);
         MethodHandle rcOpen = LINKER.downcallHandle(lib.find("rc_open").orElseThrow(),
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_LONG, JAVA_INT));
         rcIngest = LINKER.downcallHandle(lib.find("rc_ingest").orElseThrow(),

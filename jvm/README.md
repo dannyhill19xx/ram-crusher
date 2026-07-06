@@ -4,12 +4,14 @@ The original vision's delivery layer: a Java SDK where you annotate a class as a
 `@ContextStore` and the framework wires it to the native RAM Crusher core under a
 never-swap budget — "the app thinks it has 500 GB of context."
 
-**Status — design skeleton, not compiled here.** This dev box has no JDK, and the
-native `libramcrusher` (which implements the four layers — [3b] store, [1] tiered
-budget, [2] selection, [3a] compute) is not built yet. These files are the
-*contract and idiomatic shape* of the layer, grounded in the verified Panama
-research ([../research/05-jvm-panama.md](../research/05-jvm-panama.md)). They
-compile and run once a **JDK 22+** and the native lib exist.
+**Status — compiles AND runs end-to-end.** With JDK 26 (`javac 26.0.1`) the whole
+SDK compiles, and against a native `libramcrusher` (built by `../native/build.sh`
+via `zig cc`) it **runs over Panama FFM**: `Example` ingests a corpus and gets an
+answer back from native code (observed output `48213`). The native core here is a
+*stub* (trivial retrieval) proving the JVM↔native round-trip; the real core would
+run the paged-KV kernel ([../native/ramcrusher_kv.c](../native/ramcrusher_kv.c),
+parity-tested) + a llama.cpp model. Grounded in the verified Panama research
+([../research/05-jvm-panama.md](../research/05-jvm-panama.md)).
 
 ## Why JVM here (and where it must NOT be)
 Per [../FEASIBILITY.md](../FEASIBILITY.md) §6: the memory-bound hot path (attention/
@@ -33,8 +35,13 @@ orchestration, retrieval wiring, observability — across a **coarse** FFM bound
 - `src/main/java/ai/ramcrusher/Example.java` — usage.
 - `../native/ramcrusher.h` — the coarse extern-C boundary the JVM calls.
 
-## Build / run (once JDK 22+ and libramcrusher exist)
+## Build / run (verified with JDK 26 + zig)
 ```bash
+(cd ../native && sh build.sh)                       # -> ../native/ramcrusher.dll
 javac -d out $(find src -name '*.java')
-java --enable-native-access=ALL-UNNAMED -Djava.library.path=native -cp out ai.ramcrusher.Example
+printf 'The access code for Project Meridian is 48213.\n' > ../corpus.txt
+java --enable-native-access=ALL-UNNAMED \
+     -Drc.lib="$(pwd)/../native/ramcrusher.dll" \
+     -cp out ai.ramcrusher.Example
+# -> 48213   (JVM -> Panama FFM -> native rc_open/rc_ingest/rc_answer -> back to JVM)
 ```

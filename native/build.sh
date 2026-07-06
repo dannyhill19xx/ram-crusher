@@ -10,8 +10,9 @@
 set -e
 CC="${CC:-zig cc}"
 case "$(uname -s 2>/dev/null)" in
-  *NT*|*MINGW*|*MSYS*|*CYGWIN*) OUT=ramcrusher_kv.dll; EXTRA="" ;;
-  *)                            OUT=libramcrusher_kv.so; EXTRA="-fPIC" ;;
+  *NT*|*MINGW*|*MSYS*|*CYGWIN*) KV=ramcrusher_kv.dll; CORE=ramcrusher.dll; EXTRA="" ;;
+  *)                            KV=libramcrusher_kv.so; CORE=libramcrusher.so; EXTRA="-fPIC" ;;
 esac
-$CC -shared -O2 $EXTRA -o "$OUT" ramcrusher_kv.c
-echo "built $OUT"
+$CC -shared -O2 $EXTRA -o "$KV"   ramcrusher_kv.c   # the KV-page top-k kernel (parity-tested)
+$CC -shared -O2 $EXTRA -o "$CORE" ramcrusher.c      # the coarse extern-C core (drives the JVM SDK)
+echo "built $KV and $CORE"
