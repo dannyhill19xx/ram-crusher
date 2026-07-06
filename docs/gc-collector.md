@@ -74,9 +74,27 @@ layer  peak<=budget  evict/recall  cold@end  baseline  collector   gain
   tier, budget = never-swap). It unifies [1]+[2]+[3b] under one policy; production
   wiring (into the in-graph op / disk-backed cache) + per-head gating is future work.
 
+## Per-head gating (`ramcrusher/head_gate.py`)
+
+Since the collector helps retrieval heads but churns/hurts local ones, apply it
+**selectively**. The gate signal is **`outside_recent_mass`** — the fraction of a
+head's attention mass outside the sink+recent window (accumulable online during a
+dense warmup at ~zero cost). Across 70 (layer,head) points / 5 layers of
+Qwen2.5-0.5B: the gate↔collector-gain correlation is a **moderate r=+0.42** pooled
+(a single layer's +0.93 is a 2-KV-cluster artifact), and the link is
+near-definitional (collector selection ⊇ recent-only). What matters is the
+**policy**: gating (collector on gate≥0.05 heads, recent-only else) reaches
+aggregate cos-vs-full **0.976 — tying/beating collector-everywhere (0.969)** while
+running the collector on **47/70 heads** and cutting evict/recall **events ~in half**
+— it *beats* collector-everywhere by skipping the local heads the collector
+degrades. Honest: cosine is lenient, fidelity sampled at filler positions,
+"events" are logical (not measured RSS/IO); the online gate is faithful only during
+a dense warmup, then the decision freezes.
+
 ## Reproduce
 
 ```bash
-python -m pytest tests/test_gc_collector.py -q
+python -m pytest tests/test_gc_collector.py tests/test_head_gate.py -q
 PYTHONIOENCODING=utf-8 python -m spike.gc_collector          # needs the HF 0.5B
+PYTHONIOENCODING=utf-8 python -m spike.head_gate             # per-head gating, 5-layer sweep
 ```

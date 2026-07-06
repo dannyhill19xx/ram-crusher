@@ -249,6 +249,15 @@ Measured on real Qwen2.5-0.5B attention (head 0, budget = 40 % of pages), per la
 
 **Findings (honest):** (1) **never-swap held on every layer** (resident ≤ budget, asserted). (2) **Value is head-dependent** — on local/recency heads (baseline≈1.0) the collector only adds *churn* and can hurt; on **retrieval heads** it recovers the distant needed pages (layer 23: 0.875→0.962 with **0 recalls** — clean generational separation). (3) **Churn ratio diagnoses fit** (low recall/evict = the collector keeps the right pages; high = thrashing) → apply it *selectively per head*. Limits: "budget" is a **logical resident-page cap, not measured RSS**; one head/prompt per cell; cosine is lenient; not wired into a decode loop. See [docs/gc-collector.md](docs/gc-collector.md).
 
+### Phase 12 — per-head gating for the collector (`ramcrusher/head_gate.py`, `spike/head_gate.py`)
+
+Phase 11 showed the collector helps retrieval heads but churns/hurts local ones → apply it *selectively*. The gate signal: **`outside_recent_mass`** = fraction of a head's attention mass outside the sink+recent window (estimable online during dense warmup by accumulating the softmax mass that falls outside — no extra passes). Measured across **70 (layer,head) points over 5 layers** of Qwen2.5-0.5B:
+
+- **gate↔collector-gain correlation r = +0.42** (pooled). Honestly *moderate*, not the +0.93 a single layer showed (one layer has only 2 GQA KV-clusters — a lucky-layer artifact). And it's near-definitional (collector selection ⊇ recent-only, so gain ≈ the outside-recent mass the top-k recovers), so the gate is a **cheap proxy for "does this head need query-aware collection," not a surprising predictor.**
+- **The gated policy wins anyway:** aggregate cos-vs-full — recent-only-everywhere **0.938**, collector-everywhere **0.969**, **GATED (τ=0.05) 0.976** — gating **ties/beats** collector-everywhere while running the collector on only **47/70 heads** and eliminating **~half** the evict/recall events (8264 vs 17750). It beats collector-everywhere precisely because it *skips* the local heads where the collector slightly degrades and thrashes.
+
+**Honest:** cosine is lenient; ~10 fidelity samples/head at filler positions (not the needle query); unweighted head averaging; τ un-tuned; "events" are **logical** evict/recall counts, **not measured RSS/IO** (per-head resident budget + O(context) per-page bounds RAM are unchanged); the online gate is faithful only during a **dense warmup**, then the per-head decision must freeze. See [docs/gc-collector.md](docs/gc-collector.md).
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.
