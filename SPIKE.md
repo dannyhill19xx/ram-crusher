@@ -276,6 +276,8 @@ The in-graph query-aware op (Phase 9–12) was validated on 0.5B; here it runs o
 
 **The op preserves the correct answer across 9.5× model scale** (0.5B→7B), with a **consistent** selectivity (~11%) and GQA-diluted bytes-moved (~30%) profile. So the query-aware sparse-KV mechanism is not a small-model artifact — it holds at 7B. (Same honest caveats as Phase 9/11: single greedy NIAH needle; logical read-counts; scalar op = no wall-clock win. The slight union growth 18.9→21.9% tracks the models' head counts.)
 
+**Quality under sparsity holds at scale (multi-needle disambiguation).** A harder prompt with **three** codes at different depths (vault=91473 @0.2, archive=20386 @0.5, backup=55129 @0.8), asked one at a time: at **3B, sparse matches dense** on all three (each question returns the *correct* code, not a confused neighbour); at **7B, sparse** returns all three correctly. So query-aware sparsity preserves multi-fact retrieval *and* disambiguation, not just single-needle recall, up to 7B.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.
