@@ -278,6 +278,20 @@ The in-graph query-aware op (Phase 9–12) was validated on 0.5B; here it runs o
 
 **Quality under sparsity holds at scale (multi-needle disambiguation).** A harder prompt with **three** codes at different depths (vault=91473 @0.2, archive=20386 @0.5, backup=55129 @0.8), asked one at a time: at **3B, sparse matches dense** on all three (each question returns the *correct* code, not a confused neighbour); at **7B, sparse** returns all three correctly. So query-aware sparsity preserves multi-fact retrieval *and* disambiguation, not just single-needle recall, up to 7B.
 
+### Phase 15 — hybrid SSM+attention on MQAR: a little attention recovers recall a fixed-state stack can't (`spike/hybrid_mqar.py`)
+
+The v2 [3a] thesis — fix the speed↔recall tradeoff with a mostly-SSM hybrid — tested on **MQAR** (multi-query associative recall, the canonical task where fixed-state models collapse). Depth-4 models, identical FFN channel-mixing in every layer, trained on CPU:
+
+| model | attn layers | acc@8 | acc@16 | acc@32 | acc@48 | fwd ms |
+|---|---|---|---|---|---|---|
+| ssm (4 SSM) | 0 | 0.03 | 0.04 | 0.03 | 0.03 | 24 |
+| **hybrid (3 SSM + 1 attn)** | 1 | **1.00** | **1.00** | **1.00** | **1.00** | 28 |
+| attn (4 attn) | 4 | 0.19 | 0.13 | 0.10 | 0.08 | 40 |
+
+**The clean controlled result:** `ssm` and `hybrid` differ by **exactly one layer** (SSM→attention). The SSM stack sits at ~chance (a fixed state can't hold the bindings); swapping **one** layer to attention → **perfect recall** across 8–48 pairs, at ~one attention layer's cost (28 ms vs 24 ms). So a little attention inside an SSM stack recovers the recall a pure fixed-state stack cannot — the v2 thesis, isolated by a 1-layer difference.
+
+**Honest caveat (found + disclosed):** the 4-layer attention-**only** baseline did **not converge** here (~0.1) — MQAR is a known attention-solvable task, so this is an **optimization artifact** of the toy (LR/depth/steps), **not** evidence attention fails. So we do **not** claim "hybrid > attention"; only the controlled SSM→hybrid contrast + the cost. Toy scale (CPU, minutes), not SOTA; single seed.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

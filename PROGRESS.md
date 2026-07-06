@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 118 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 121 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -49,6 +49,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 ### Training on cheap hardware ([TRAINING.md](TRAINING.md))
 - From-scratch full-size training is **impossible by physics** (~years on one CPU; measured ~300 GFLOP/s ceiling). **Virtual threads / containers / batching don't add FLOP/s** — they only reach the ceiling (measured: throughput saturates at physical cores).
 - The achievable path is **adaptation**: **real 0.5B LoRA on CPU** (0.11% trainable, loss 2.56→0.04, learned a new fact); **MeZO forward-only** training (no gradients → training memory = inference memory).
+- **v2 [3a] hybrid — MQAR** ([hybrid_mqar.py](spike/hybrid_mqar.py)): on multi-query associative recall a 4-layer SSM stack sits at chance (0.03); swapping **one** layer to attention (the hybrid) → **perfect recall (1.0) across 8–48 pairs** at ~one attention layer's cost (28 ms vs 24 ms) — a little attention recovers the recall a fixed-state stack can't (controlled 1-layer contrast). Honest: the 4-layer attention-only baseline didn't converge in this toy (optimization artifact, not attention failing), so no "hybrid > attention" claim; toy scale, single seed.
 - Synthesis: **"RAM Crusher for training"** — tier optimizer state to NVMe with prefetch overlap (measured), and DiLoCo across nodes.
 
 ### Native core & delivery layer ([native/](native/), [jvm/](jvm/))
@@ -80,7 +81,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 118 tests
+python -m pytest -q                 # 121 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
 pip install cmake ninja && ZIG=$(command -v zig) LLAMA_CPP=/path/to/llama.cpp sh native/build_llamacpp.sh  # build llama.cpp from source with zig
