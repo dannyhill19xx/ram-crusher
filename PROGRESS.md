@@ -1,6 +1,6 @@
 # RAM Crusher — Progress & Evidence
 
-*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 101 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
+*A research prototype for making long, useful LLM context affordable on cheap, GPU-less hardware — and for pooling cheap machines into a swarm that rivals a single big one. Every claim below is measured on real hardware (a 16 GB, GPU-less box) or grounded in physics + cited research. 109 tests green. Private repo: `github.com/dannyhill19xx/ram-crusher`.*
 
 ---
 
@@ -54,13 +54,13 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 ### Native core & delivery layer ([native/](native/), [jvm/](jvm/))
 - **Query-aware paged-attention kernel ported to C** ([ramcrusher_kv.c](native/ramcrusher_kv.c)): the validated `kvpages` top-k selection, built to a shared lib with `zig cc` and **parity-tested against the Python reference** (`tests/test_native_kv.py` — same pages, same attention, atol 1e-2).
 - **The native kernel drives a REAL model — selection quality verified** ([sparse_attn.py](ramcrusher/sparse_attn.py), [docs](docs/real-model-sparse-kv.md)). Patching Qwen2.5-0.5B's (real weights) decode attention so the C kernel selects KV pages every step: query-aware **Quest** (top-k + sink + recent) reproduces the dense model's next-token decisions — **100% top-1 argmax agreement, KL≈0** — and recalls the correct needle, selecting only **9.7–24.7% of KV pages**; a budget-matched **StreamingLLM** control (no query-aware middle) diverges at depth 0.15 (top-1 33%, KL 1.96), isolating query-awareness as the mechanism. Adversarially checked (metric audit + claim-skeptic + independent fresh reproduction).
-- **The selection now runs IN-GRAPH inside llama.cpp** ([llamacpp-sparse-kv.patch](native/llamacpp-sparse-kv.patch), [README](native/llamacpp-sparse-kv.README.md)). A `ggml_custom_4d(q,k,v,kq_mask)` op in `build_attn_mha` does select-then-gather at decode; the patched `llama-cli` (built from source with `zig`) **reproduces the dense needle answer (`91473`) at k=.10/.25 on the real Qwen2.5-0.5B GGUF** while attending only **~10.7%** of KV positions; unsupported cases (quantized KV, ALiBi, flash…) fall back to dense (audited + guarded). **Accuracy result only:** scalar op, and it rescans all K for per-page bounds each step → measured traffic **60.7%** of dense (~39% cut, cold-page V only). The ~10.7%-reads + latency win is a *projection* needing maintained bounds + NVMe cold-page offload — the last open increment.
+- **The selection now runs IN-GRAPH inside llama.cpp** ([llamacpp-sparse-kv.patch](native/llamacpp-sparse-kv.patch), [README](native/llamacpp-sparse-kv.README.md)). A `ggml_custom_4d(q,k,v,kq_mask)` op in `build_attn_mha` does select-then-gather at decode; the patched `llama-cli` (built from source with `zig`) **reproduces the dense needle answer (`91473`) at k=.10/.25 on the real Qwen2.5-0.5B GGUF** while attending only **~10.7%** of KV positions; unsupported cases (quantized KV, ALiBi, flash…) fall back to dense (audited + guarded). **Accuracy result only:** scalar op, and it rescans all K for per-page bounds each step → measured traffic **60.7%** of dense (~39% cut, cold-page V only). The ~10.7%-reads + latency win is a *projection* needing maintained bounds + fusing the NVMe offload store (built separately, next bullet) into this op — the last open increment.
 - **`@ContextStore` + Panama FFM runs end-to-end on JDK 26.** The SDK doesn't just compile — `Example` ingests a corpus and gets the answer back **from native code** over FFM (`rc_open→rc_ingest→rc_answer`, observed `48213`). The native core driven here is a *stub* (trivial retrieval) proving the JVM↔native round-trip; the real core swaps in the parity-tested kernel + a llama.cpp model.
 
 ## 4. Honest limits (what is NOT done)
 
 - **Maturity: TRL ~3–4** (proof-of-concept / component validation) — *not* a shippable product.
-- **No systems (RAM/latency) win yet — the native path is an *accuracy* result.** The kvpages selection is proven to preserve a real model's output both in PyTorch and **in-graph in llama.cpp** (`native/llamacpp-sparse-kv.patch`), but the in-graph op is scalar and rescans all K for per-page bounds each step → measured traffic **60.7% of dense** (~39% cut, cold-page V only), and it's slower than the SIMD dense path. The **~10.7% reads + latency win is a projection** that needs three unbuilt pieces: O(1)/token maintained bounds, NVMe cold-page offload (skip loading unselected pages), and a vectorized kernel. The llama.cpp build platform itself is proven ([build_llamacpp.sh](native/build_llamacpp.sh)).
+- **Systems win: mechanism built + accounted, not yet end-to-end.** The KV-offload path ([kv_offload.py](ramcrusher/kv_offload.py)) puts cold pages on a NVMe store, keeps bounds + sink/recent resident, and loads only the query-selected pages: measured **1.95%** store read/step and **1.27%** steady RAM at a 128K-token context (parity-tested paging; the selected cold pages measurably improve per-head fidelity, +0.12 mean cos). BUT: it's a KV-attention-layer benchmark, **not wired into a model's decode loop**; residency is a small *fraction* (not O(1) — bounds grow linearly with context); no run exceeded RAM, so **"no swap" is projected**; and the in-graph llama.cpp op ([patch](native/llamacpp-sparse-kv.patch)) is still scalar + rescans all K (60.7% traffic). The remaining assembly: fuse the offload store into the in-graph op with O(1)/token maintained bounds + a vectorized kernel → an end-to-end, measured latency/RAM win.
 - **Hybrid** proven at toy scale only; **3B/7B LoRA** not run (needs HF weights + RAM beyond 16 GB); **MeZO** at real scale is prohibitively slow on CPU.
 - **JVM SDK runs against a *stub* native core**, not the real engine: the FFM round-trip is proven end-to-end, but `rc_answer` does trivial retrieval, not paged-KV decode over a model.
 - **Swarm:** WAN/TLS/NAT and **Sybil-resistance** are unsolved (open research); trust is reactive.
@@ -68,7 +68,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ## 5. Maturity & roadmap (TRL 4 → 7)
 
-1. **Native v1 hot path** — the top-k selection now runs **in-graph in llama.cpp** (`native/llamacpp-sparse-kv.patch`), reproducing the dense answer on a real GGUF while attending ~10.7% of KV positions. Remaining to convert that *accuracy* result into a *systems* win (bytes/latency): (a) maintain per-page bounds O(1)/token (no all-K rescan), (b) offload cold pages to NVMe (skip loading unselected), (c) a vectorized kernel.
+1. **Native v1 hot path** — two halves built: the top-k selection runs **in-graph in llama.cpp** (`native/llamacpp-sparse-kv.patch`, reproduces the dense answer attending ~10.7% of KV positions), and the **NVMe offload store** (`ramcrusher/kv_offload.py`, 1.95% store-read / 1.27% RAM at 128K, parity-tested) loads only selected pages. Remaining = **fuse them**: maintain per-page bounds O(1)/token (no all-K rescan), drive the in-graph op from the offload store (skip loading unselected cold pages), and vectorize the kernel → an end-to-end, *measured* latency/RAM win on a >RAM context.
 2. **Quality at scale** — RULER/NoLiMa/agentic evals on 7B+ through the engine; ship the "rot-aware" budget controller.
 3. **Hybrid core** — SSM + retrieval heads at real scale to close the speed↔recall tradeoff.
 4. **Swarm hardening** — TLS/NAT, Sybil-resistance, a real 2-machine deployment.
@@ -78,7 +78,7 @@ The only honest way to add real FLOP/s beyond one box — pool cheap nodes:
 
 ```bash
 pip install -r requirements.txt
-python -m pytest -q                 # 101 tests
+python -m pytest -q                 # 109 tests
 (cd native && sh build.sh)          # build the C kernel + core (needs `zig`)
 PYTHONIOENCODING=utf-8 python -m spike.real_model_sparse_kv   # native kernel drives a real model (needs the HF 0.5B)
 pip install cmake ninja && ZIG=$(command -v zig) LLAMA_CPP=/path/to/llama.cpp sh native/build_llamacpp.sh  # build llama.cpp from source with zig

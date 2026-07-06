@@ -51,23 +51,30 @@ def prefetch_iter(keys, load_fn, max_ahead=2):
     keys = list(keys)
     q = queue.Queue(maxsize=max_ahead)
     stop = threading.Event()
+    err = [None]
 
     def worker():
-        for k in keys:
-            if stop.is_set():
-                break
-            val = load_fn(k)
+        try:
+            for k in keys:
+                if stop.is_set():
+                    break
+                val = load_fn(k)
+                while not stop.is_set():
+                    try:
+                        q.put((k, val), timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+        except BaseException as e:              # producer failure must not deadlock the consumer
+            err[0] = e
+        finally:
+            # ALWAYS signal completion so the consumer's blocking get() can never hang
             while not stop.is_set():
                 try:
-                    q.put((k, val), timeout=0.1)
+                    q.put(_SENTINEL, timeout=0.1)
                     break
                 except queue.Full:
                     continue
-        # signal completion (best-effort; consumer may already be gone)
-        try:
-            q.put(_SENTINEL, timeout=0.1)
-        except queue.Full:
-            pass
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
@@ -77,6 +84,8 @@ def prefetch_iter(keys, load_fn, max_ahead=2):
             if item is _SENTINEL:
                 break
             yield item
+        if err[0] is not None:                  # surface a load error instead of silently truncating
+            raise err[0]
     finally:
         stop.set()
         # drain so a blocked worker can make progress and exit
