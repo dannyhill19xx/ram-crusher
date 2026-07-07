@@ -1,0 +1,37 @@
+"""Sidecar config: model profiles, MemoryBudget (never-OOM guard, spec §9), tunables.
+All overridable by env (RAG_*). The container also sets a hard mem_limit; MemoryBudget
+is the in-process guard so we degrade before the OS OOM-kills us on swap-0."""
+import os
+from dataclasses import dataclass
+
+from calc.ram_crusher_model import ModelProfile
+from ramcrusher.budget import MemoryBudget
+
+GB = 1000 ** 3
+
+# Q4_K_M weight sizes are approximate; verified against the GGUF at load. GQA-aware KV heads.
+MODELS = {
+    "qwen2.5-7b": ModelProfile(name="qwen2.5-7b-instruct-q4", n_layers=28, n_kv_heads=4,
+                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(4.7 * GB)),
+    "qwen2.5-3b": ModelProfile(name="qwen2.5-3b-instruct-q4", n_layers=36, n_kv_heads=2,
+                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(2.0 * GB)),
+}
+
+
+@dataclass
+class RagConfig:
+    model_key: str = os.getenv("RAG_MODEL", "qwen2.5-7b")
+    model_path: str = os.getenv("RAG_MODEL_PATH", "models/qwen2.5-7b-instruct-q4_k_m.gguf")
+    # RAM the sidecar is allowed to use (must match the container mem_limit).
+    ram_budget_bytes: int = int(float(os.getenv("RAG_RAM_BUDGET_GB", "8")) * GB)
+    # SMALL RAG context => fast TTFT on CPU (spec §9). This is the effective window cap.
+    rag_context_tokens: int = int(os.getenv("RAG_CONTEXT_TOKENS", "1024"))
+    n_ctx: int = int(os.getenv("RAG_N_CTX", "2048"))          # llama.cpp KV cap (bounds RAM)
+    max_tokens: int = int(os.getenv("RAG_MAX_TOKENS", "384"))  # bound decode time
+    retrieve_k: int = int(os.getenv("RAG_RETRIEVE_K", "8"))
+    pg_dsn: str = os.getenv("RAG_PG_DSN", "")
+    threads: int = int(os.getenv("RAG_THREADS", "4"))
+
+
+def make_budget(cfg: RagConfig) -> MemoryBudget:
+    return MemoryBudget(ram_budget_bytes=cfg.ram_budget_bytes, model=MODELS[cfg.model_key])
