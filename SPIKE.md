@@ -292,6 +292,12 @@ The v2 [3a] thesis — fix the speed↔recall tradeoff with a mostly-SSM hybrid 
 
 **Honest caveat (found + disclosed):** the 4-layer attention-**only** baseline did **not converge** here (~0.1) — MQAR is a known attention-solvable task, so this is an **optimization artifact** of the toy (LR/depth/steps), **not** evidence attention fails. So we do **not** claim "hybrid > attention"; only the controlled SSM→hybrid contrast + the cost. Toy scale (CPU, minutes), not SOTA; single seed.
 
+### Phase 16 — wall-clock of the in-graph op: measured, and a physics-grounded verdict (`native/llamacpp-sparse-kv.patch`)
+
+The open question from every audit: does the sparse op give a *latency* win, or does its overhead dominate? **Measured** (0.5B, ~6k ctx, decode tok/s): dense **33**, sparse op single-threaded **4.8**, sparse op **multi-threaded 9.9** (parallelized the per-head attention — `n_tasks=MAX`, the cheap incremental bound-fold serialized under a mutex that doubles as a barrier; answer unchanged; the byte-accounting path stays single-threaded so its verified numbers are exact).
+
+**Verdict (honest, physics-grounded):** the op is still **~3.3× slower than dense** at this scale, for two reasons: (a) residual scalar/per-element-f16 inner loops + custom-op thread-dispatch overhead (a full SIMD kernel would narrow it); (b) **fundamentally — at 0.5B/6k the KV cache is a *minority* of per-token bytes (weights dominate), so by our own memory-bound law (tok/s ≈ bandwidth / bytes-per-token) the tok/s ceiling from KV-sparsity is small *regardless of kernel quality***. So the wall-clock win from KV-sparsity is a **large-KV regime** effect (long context / bigger model, where KV ≳ weights) — not achievable at 0.5B/6k by any kernel. This ties the negative result back to the project's core law rather than hand-waving. The **bytes-moved reduction (~16% here) is real**; it only converts to latency when KV dominates the per-token byte budget.
+
 ## 7. Why this matters for the product thesis
 
 The spike confirms the reframed verdict from FEASIBILITY.md with hardware evidence: on a cheap CPU box, **dense long-context decode degrades exactly as the physics predicts, and the memoryless-state path is the one that stays flat** — with the extra, blunt lesson that *memory pressure/swap is the real killer*, which the memoryless path structurally avoids. This is direct empirical support for prioritising Family-3 (SSM/RWKV, hybrids) and for a memory-manager whose #1 job on cheap hardware is *never trigger swap*.

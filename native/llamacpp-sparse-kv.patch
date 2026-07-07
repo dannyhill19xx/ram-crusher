@@ -1,8 +1,8 @@
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index dc41d66..71c735f 100644
+index dc41d66..9636a59 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2372,6 +2372,251 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+@@ -2372,6 +2372,253 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
      return pos_bias;
  }
  
@@ -95,15 +95,14 @@ index dc41d66..71c735f 100644
 +
 +// dst = dup(q): ne = [head_dim, n_head, n_tokens]; q:[hd,n_head,n_tok], k:[hd,n_hkv,n_kv].
 +// v layout depends on v_trans: true -> ne=[n_kv, n_hkv, hdv]; false -> ne=[hdv, n_hkv, n_kv].
-+void rc_sparse_attn_forward(struct ggml_tensor * dst, int ith, int /*nth*/, void * ud_) {
-+    if (ith != 0) return;                                  // n_tasks=1: single-threaded -> race-free maintained state
++void rc_sparse_attn_forward(struct ggml_tensor * dst, int ith, int nth, void * ud_) {
 +    const RcOpUd * u   = (const RcOpUd *) ud_;
 +    const rc_kv_cfg * cfg = u->cfg;
 +    const struct ggml_tensor * q    = dst->src[0];
 +    const struct ggml_tensor * k    = dst->src[1];
 +    const struct ggml_tensor * v    = dst->src[2];
 +    const struct ggml_tensor * mask = dst->src[3];
-+    if (cfg->dbg && g_rc_dumped.fetch_add(1) == 0) {
++    if (ith == 0 && cfg->dbg && g_rc_dumped.fetch_add(1) == 0) {
 +        fprintf(stderr, "[rc-kv] q=[%lld %lld %lld] k=[%lld %lld %lld] v=[%lld %lld %lld] mask=[%lld %lld] vtrans=%d\n",
 +            (long long)q->ne[0],(long long)q->ne[1],(long long)q->ne[2],
 +            (long long)k->ne[0],(long long)k->ne[1],(long long)k->ne[2],
@@ -133,56 +132,60 @@ index dc41d66..71c735f 100644
 +    if (mask && mask->data)
 +        for (int64_t j = 0; j < n_scan; ++j) if (std::isfinite(mget(j, t))) n_kv = j + 1;
 +    if (n_kv <= 0) {                                       // all-masked: zero all output rows
-+        for (int64_t h = 0; h < n_h; ++h) {
-+            float * z = (float *) dst->data + h * hd + t * hd * n_h;
-+            for (int64_t c = 0; c < hdv; ++c) z[c] = 0.0f;
-+        }
++        if (ith == 0)
++            for (int64_t h = 0; h < n_h; ++h) {
++                float * z = (float *) dst->data + h * hd + t * hd * n_h;
++                for (int64_t c = 0; c < hdv; ++c) z[c] = 0.0f;
++            }
 +        return;
 +    }
 +    const int64_t npages     = (n_kv + P - 1) / P;
 +    const int64_t npages_cap = (n_kv_alloc + P - 1) / P;
 +
-+    // ---- maintain per-page key bounds for this layer (incremental, single-threaded) ----
++    // ---- maintain per-page key bounds under the lock: EVERY thread passes through this
++    // critical section before attending, so the mutex acts as a barrier — the first thread
++    // this step does the (cheap, incremental) fold and the rest skip; then all threads read
++    // the now-up-to-date bounds read-only during the PARALLEL per-head attention below. ----
 +    RcBounds * lbp;
-+    { std::lock_guard<std::mutex> lk(g_bmtx); lbp = &g_bounds[u->il]; }
-+    RcBounds & lb = *lbp;
-+    if (lb.d != hd || lb.n_hkv != n_hkv || lb.npages != npages_cap) {   // (re)allocate for this run
-+        lb.d = hd; lb.n_hkv = n_hkv; lb.npages = npages_cap; lb.n_sum = 0;
-+        lb.kmin.assign((size_t)(n_hkv * npages_cap * hd),  INFINITY);
-+        lb.kmax.assign((size_t)(n_hkv * npages_cap * hd), -INFINITY);
-+    }
-+    if (n_kv < lb.n_sum) {                                 // cache shrank (new sequence) -> reset
-+        std::fill(lb.kmin.begin(), lb.kmin.end(),  INFINITY);
-+        std::fill(lb.kmax.begin(), lb.kmax.end(), -INFINITY);
-+        lb.n_sum = 0;
-+    }
-+    uint64_t loc_bound = 0;
-+    auto fold = [&](int64_t j0, int64_t j1) {
-+        for (int64_t kvh = 0; kvh < n_hkv; ++kvh) {
-+            const char * kh = (const char *) k->data + kvh * k->nb[1];
-+            for (int64_t j = j0; j < j1; ++j) {
-+                float * mn = lb.kmin.data() + (kvh * lb.npages + j / P) * hd;
-+                float * mx = lb.kmax.data() + (kvh * lb.npages + j / P) * hd;
-+                for (int64_t c = 0; c < hd; ++c) {
-+                    const float kc = rc_getf(kh, j * k->nb[2] + c * k->nb[0], k->type);
-+                    if (kc < mn[c]) mn[c] = kc;
-+                    if (kc > mx[c]) mx[c] = kc;
++    {
++        std::lock_guard<std::mutex> lk(g_bmtx);
++        lbp = &g_bounds[u->il];
++        RcBounds & lb = *lbp;
++        if (lb.d != hd || lb.n_hkv != n_hkv || lb.npages != npages_cap) {   // (re)allocate for this run
++            lb.d = hd; lb.n_hkv = n_hkv; lb.npages = npages_cap; lb.n_sum = 0;
++            lb.kmin.assign((size_t)(n_hkv * npages_cap * hd),  INFINITY);
++            lb.kmax.assign((size_t)(n_hkv * npages_cap * hd), -INFINITY);
++        }
++        if (n_kv < lb.n_sum) {                             // cache shrank (new sequence) -> reset
++            std::fill(lb.kmin.begin(), lb.kmin.end(),  INFINITY);
++            std::fill(lb.kmax.begin(), lb.kmax.end(), -INFINITY);
++            lb.n_sum = 0;
++        }
++        if (lb.n_sum != n_kv) {                            // first thread this step folds; others skip
++            int64_t j0 = cfg->maintain ? lb.n_sum : 0;
++            if (!cfg->maintain) {                          // A/B baseline: rescan all K
++                std::fill(lb.kmin.begin(), lb.kmin.end(),  INFINITY);
++                std::fill(lb.kmax.begin(), lb.kmax.end(), -INFINITY);
++            }
++            for (int64_t kvh = 0; kvh < n_hkv; ++kvh) {
++                const char * kh = (const char *) k->data + kvh * k->nb[1];
++                for (int64_t j = j0; j < n_kv; ++j) {
++                    float * mn = lb.kmin.data() + (kvh * lb.npages + j / P) * hd;
++                    float * mx = lb.kmax.data() + (kvh * lb.npages + j / P) * hd;
++                    for (int64_t c = 0; c < hd; ++c) {
++                        const float kc = rc_getf(kh, j * k->nb[2] + c * k->nb[0], k->type);
++                        if (kc < mn[c]) mn[c] = kc;
++                        if (kc > mx[c]) mx[c] = kc;
++                    }
 +                }
 +            }
++            if (cfg->stats) g_rc.bound.fetch_add((uint64_t)(n_kv - j0) * hd * n_hkv, std::memory_order_relaxed);
++            lb.n_sum = n_kv;
 +        }
-+        loc_bound += (uint64_t)(j1 - j0) * hd * n_hkv;      // K elements read to update bounds
-+    };
-+    if (cfg->maintain) {
-+        fold(lb.n_sum, n_kv);                               // fold ONLY the new tokens (O(new)/step)
-+        lb.n_sum = n_kv;
-+    } else {                                                // A/B baseline: rescan all K each step
-+        std::fill(lb.kmin.begin(), lb.kmin.end(),  INFINITY);
-+        std::fill(lb.kmax.begin(), lb.kmax.end(), -INFINITY);
-+        fold(0, n_kv);
-+        lb.n_sum = 0;
 +    }
++    RcBounds & lb = *lbp;                                   // read-only from here (bounds are up to date)
 +
-+    // ---- per q-head: select from stored bounds, attend only the selected pages ----
++    // ---- PARALLEL per q-head: thread ith handles heads h = ith, ith+nth, ...  ----
 +    std::vector<float> qv(hd), acc(hdv), est(npages);
 +    std::vector<int>   pages(npages);
 +    std::vector<char>  keep(npages);
@@ -190,7 +193,7 @@ index dc41d66..71c735f 100644
 +    int kk = (int) std::lround(cfg->kfrac * (double) npages);
 +    kk = kk < 1 ? 1 : (kk > npages ? (int) npages : kk);
 +    uint64_t loc_selpos = 0;
-+    for (int64_t h = 0; h < n_h; ++h) {
++    for (int64_t h = ith; h < n_h; h += nth) {
 +        const int64_t kvh = h / grp;
 +        const char * qh = (const char *) q->data + h   * q->nb[1];
 +        const char * kh = (const char *) k->data + kvh * k->nb[1];
@@ -244,8 +247,7 @@ index dc41d66..71c735f 100644
 +        g_rc.posden.fetch_add((uint64_t) n_h * n_kv, std::memory_order_relaxed);
 +        g_rc.moved.fetch_add(union_tokens * (hd + hdv), std::memory_order_relaxed);
 +        g_rc.full.fetch_add((uint64_t) n_hkv * n_kv * (hd + hdv), std::memory_order_relaxed);
-+        g_rc.bound.fetch_add(loc_bound, std::memory_order_relaxed);
-+        g_rc.steps.fetch_add(1, std::memory_order_relaxed);
++        g_rc.steps.fetch_add(1, std::memory_order_relaxed);   // bound-fold bytes accounted in the locked fold
 +    }
 +}
 +} // namespace
@@ -254,7 +256,7 @@ index dc41d66..71c735f 100644
  ggml_tensor * llm_graph_context::build_attn_mha(
           ggml_tensor * q,
           ggml_tensor * k,
-@@ -2384,6 +2629,36 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -2384,6 +2631,39 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                   int   il) const {
      const bool v_trans = v->nb[1] > v->nb[2];
  
@@ -276,9 +278,12 @@ index dc41d66..71c735f 100644
 +            RcOpUd * ud;
 +            { std::lock_guard<std::mutex> lk(g_bmtx); ud = &g_ud[il]; ud->cfg = &g_rc; ud->il = il; ud->scale = kq_scale; }
 +            ggml_tensor * args[4] = { q, k, v, kq_mask };
-+            // n_tasks=1: run single-threaded so cross-step maintained bounds need no locking on the hot path.
++            // Parallel per-head attention; the cheap bound-fold is serialized under g_bmtx
++            // (every thread passes it before attending -> acts as a barrier). Stats runs go
++            // single-threaded so the verified byte-accounting stays exact.
++            const int nt = g_rc.stats ? 1 : GGML_N_TASKS_MAX;
 +            ggml_tensor * kqv = ggml_custom_4d(ctx0, q->type, q->ne[0], q->ne[1], q->ne[2], q->ne[3],
-+                                               args, 4, rc_sparse_attn_forward, 1, ud);
++                                               args, 4, rc_sparse_attn_forward, nt, ud);
 +            ggml_tensor * cur = ggml_cont_2d(ctx0, kqv, kqv->ne[0]*kqv->ne[1], kqv->ne[2]*kqv->ne[3]);
 +            if (!cparams.offload_kqv) {
 +                ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
