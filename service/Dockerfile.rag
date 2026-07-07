@@ -1,0 +1,23 @@
+# Atlanty RAG sidecar. Build from the RAM Crusher repo root:
+#   docker build -f service/Dockerfile.rag -t atlanty-rag .
+FROM python:3.11-slim
+WORKDIR /app
+
+# llama-cpp-python compiles llama.cpp; build for the VM's AVX-512 (AMD Zen4).
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git \
+    && rm -rf /var/lib/apt/lists/*
+COPY service/requirements.txt /app/service/requirements.txt
+ENV CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_AVX512=ON -DGGML_AVX2=ON"
+RUN pip install --no-cache-dir -r service/requirements.txt
+
+COPY ramcrusher /app/ramcrusher
+COPY calc /app/calc
+COPY service /app/service
+
+ENV PYTHONUNBUFFERED=1 RAG_THREADS=4
+# Model + index are provided at runtime via a mounted volume + RAG_* env
+# (RAG_MODEL_PATH, RAG_PG_DSN, RAG_RAM_BUDGET_GB, RAG_MODEL=qwen2.5-3b|qwen2.5-7b).
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
+CMD ["python", "-m", "uvicorn", "service.entry:app", "--host", "0.0.0.0", "--port", "8000"]
