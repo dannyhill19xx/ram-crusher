@@ -284,13 +284,13 @@ The v2 [3a] thesis — fix the speed↔recall tradeoff with a mostly-SSM hybrid 
 
 | model | attn layers | acc@8 | acc@16 | acc@32 | acc@48 | fwd ms |
 |---|---|---|---|---|---|---|
-| ssm (4 SSM) | 0 | 0.03 | 0.04 | 0.03 | 0.03 | 24 |
-| **hybrid (3 SSM + 1 attn)** | 1 | **1.00** | **1.00** | **1.00** | **1.00** | 28 |
-| attn (4 attn) | 4 | 0.19 | 0.13 | 0.10 | 0.08 | 40 |
+| ssm (4 SSM) | 0 | 0.03 | 0.03 | 0.03 | 0.03 | 25 |
+| **hybrid (3 SSM + 1 attn)** | 1 | **1.00** | **1.00** | **1.00** | **1.00** | 30 |
+| attn (4 attn) | 4 | 0.22 | 0.15 | 0.11 | 0.09 | 49 |
 
-**The clean controlled result:** `ssm` and `hybrid` differ by **exactly one layer** (SSM→attention). The SSM stack sits at ~chance (a fixed state can't hold the bindings); swapping **one** layer to attention → **perfect recall** across 8–48 pairs, at ~one attention layer's cost (28 ms vs 24 ms). So a little attention inside an SSM stack recovers the recall a pure fixed-state stack cannot — the v2 thesis, isolated by a 1-layer difference.
+**The clean controlled result:** `ssm` and `hybrid` differ by **exactly one layer** (SSM→attention). The SSM stack sits at ~chance (a fixed state can't hold the bindings); swapping **one** layer to attention → **perfect recall** across 8–48 pairs, at ~one attention layer's cost (30 ms vs 25 ms). So a little attention inside an SSM stack recovers the recall a pure fixed-state stack cannot — the v2 thesis, isolated by a 1-layer difference. The trailing READ is now **data-driven** (conclusions computed from the run's own accuracies, not hardcoded) so the printed interpretation can't silently contradict the table.
 
-**Honest caveat (found + disclosed):** the 4-layer attention-**only** baseline did **not converge** here (~0.1) — MQAR is a known attention-solvable task, so this is an **optimization artifact** of the toy (LR/depth/steps), **not** evidence attention fails. So we do **not** claim "hybrid > attention"; only the controlled SSM→hybrid contrast + the cost. Toy scale (CPU, minutes), not SOTA; single seed.
+**Honest caveat (found + disclosed, and a fix ATTEMPTED):** the 4-layer attention-**only** baseline did **not converge** (mean acc ~0.14) — and it *stayed* unconverged after I added the obvious optimization fix (**LR warmup + cosine decay + grad-clip, 4000 steps**), which was the whole point of the retrain. MQAR is a known attention-solvable task (Zoology/Based), so this is an **optimization artifact** of the toy (tiny scale/CPU/depth), **not** evidence attention fails; the fix attempt is itself the honest negative result. So we do **not** claim "hybrid > attention"; only the controlled SSM→hybrid contrast + the cost. *Observation (hypothesis, not a claim):* the SSM layers appear to give the single attention layer an easier optimization target than a bare 4-attention stack at this scale. Toy scale (CPU, minutes), not SOTA; single seed.
 
 ### Phase 16 — wall-clock of the in-graph op: measured, and a physics-grounded verdict (`native/llamacpp-sparse-kv.patch`)
 
