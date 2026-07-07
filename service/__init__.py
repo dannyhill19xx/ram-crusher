@@ -1,0 +1,1 @@
+"""Atlanty RAG sidecar package."""
