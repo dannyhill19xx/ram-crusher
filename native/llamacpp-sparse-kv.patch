@@ -1,8 +1,8 @@
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index dc41d66..2a9692e 100644
+index dc41d66..78bbbdd 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2372,6 +2372,259 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+@@ -2372,6 +2372,375 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
      return pos_bias;
  }
  
@@ -25,17 +25,48 @@ index dc41d66..2a9692e 100644
 +#include <cstdlib>
 +#include <cstring>
 +
++// RAM Crusher cold-page eviction primitive (Item 1): reclaim a page-aligned byte range
++// of the disk-backed (mmap'd, RC_KV_DISK) KV from the process working set. POSIX
++// madvise(MADV_DONTNEED) on a MAP_SHARED file mapping preserves the data (re-faults from
++// the FILE); Win32 VirtualUnlock trims the working set (returns ERROR_NOT_LOCKED on an
++// unlocked range but still trims). Ranges are aligned INWARD to 4 KiB so we never touch a
++// page shared with a hot neighbour. Correctness is unconditional: a mis-evicted page that
++// is re-selected simply faults back from the file (eviction adds no accuracy loss beyond
++// the already-validated top-k selection).
++#ifdef _WIN32
++extern "C" __declspec(dllimport) int __stdcall VirtualUnlock(void *, size_t);
++#else
++#include <sys/mman.h>
++#endif
++namespace {
++inline size_t rc_evict_range(char * base, size_t off, size_t len) {
++    const size_t PG = 4096;
++    size_t a = (off + (PG - 1)) & ~(PG - 1);      // round start up
++    size_t b = (off + len) & ~(PG - 1);           // round end down
++    if (b <= a) return 0;
++#ifdef _WIN32
++    VirtualUnlock(base + a, b - a);
++#else
++    madvise(base + a, b - a, MADV_DONTNEED);
++#endif
++    return b - a;
++}
++}
++
 +namespace {
 +struct rc_kv_cfg {
 +    // maintain defaults OFF: rescan-all-K each step is ALWAYS correct (reads live K),
 +    // immune to in-place KV mutation (RoPE context-shift / defrag / SWA) and context
 +    // reuse. maintain=1 is an opt-in optimization valid ONLY for a single,
 +    // monotonically-growing sequence in one context with no in-place K mutation.
-+    bool  enabled = false, sink = true, stats = false, dbg = false, maintain = false;
++    bool  enabled = false, sink = true, stats = false, dbg = false, maintain = false, evict = false;
 +    int   page = 32, recent = 2;
 +    float kfrac = 0.25f;
 +    // counters (element read-counts, logical — over RAM-resident K/V, not DRAM traffic):
 +    std::atomic<uint64_t> selpos{0}, posden{0}, moved{0}, full{0}, bound{0}, steps{0};
++    // eviction counters (Item 1): bytes reclaimed + resident-vs-total KV pages (the
++    // working-set bound the disk-backed KV achieves once cold pages are evicted).
++    std::atomic<uint64_t> evicted{0}, resident_pages{0}, total_pages{0};
 +};
 +rc_kv_cfg      g_rc;
 +std::once_flag g_rc_once;
@@ -52,6 +83,12 @@ index dc41d66..2a9692e 100644
 +    int64_t n_sum = 0, npages = 0, d = 0, n_hkv = 0;
 +};
 +std::map<int, RcBounds> g_bounds;
++// per-layer KV page residency (Item 1): resident[p]==1 iff page p is in the working set.
++// Mutated ONLY in the op's g_bmtx-locked barrier region (single-threaded per step), so
++// race-free within one context. resident[p] flips to 0 when we evict page p, back to 1
++// when it re-enters the hot set (attention faults it in from the file).
++struct RcResidency { std::vector<char> resident; };
++std::map<int, RcResidency> g_resid;
 +std::mutex g_bmtx;
 +
 +void rc_kv_init() {
@@ -62,6 +99,7 @@ index dc41d66..2a9692e 100644
 +    if (const char * s = std::getenv("RC_KV_SINK"))   g_rc.sink   = std::atoi(s) != 0;
 +    if (const char * f = std::getenv("RC_KV_KFRAC"))  g_rc.kfrac  = (float) std::atof(f);
 +    if (const char * mnt = std::getenv("RC_KV_MAINTAIN")) g_rc.maintain = std::atoi(mnt) != 0;
++    g_rc.evict = std::getenv("RC_KV_EVICT") != nullptr;   // needs RC_KV_DISK + RC_KV_MAINTAIN=1
 +    g_rc.stats = std::getenv("RC_KV_STATS")  != nullptr;
 +    g_rc.dbg   = std::getenv("RC_KV_DEBUG")  != nullptr;
 +    if (g_rc.stats) {
@@ -83,6 +121,14 @@ index dc41d66..2a9692e 100644
 +                f ? 100.0 * (mv + b) / f : 0.0,
 +                f ? 100.0 * mv / f : 0.0,
 +                f ? 100.0 * b / f : 0.0);
++            if (g_rc.evict) {
++                const double tp = (double) g_rc.total_pages.load(), rp = (double) g_rc.resident_pages.load();
++                fprintf(stderr,
++                    "        KV eviction ON: resident KV = %.1f%% of pages (mean over steps); %.1f MiB reclaimed\n"
++                    "        (working set bounded to the query-selected hot pages; cold pages reclaim-to-FILE\n"
++                    "         via madvise/VirtualUnlock, re-fault on re-selection — needs RC_KV_DISK + MAINTAIN=1)\n",
++                    tp ? 100.0 * rp / tp : 0.0, g_rc.evicted.load() / 1048576.0);
++            }
 +        });
 +    }
 +}
@@ -186,6 +232,76 @@ index dc41d66..2a9692e 100644
 +            }
 +            if (cfg->stats) g_rc.bound.fetch_add((uint64_t)(n_kv - j0) * hd * n_hkv, std::memory_order_relaxed);
 +            lb.n_sum = n_kv;
++
++            // ---- Item 1: cold-page EVICTION, fused here (once per step, first thread, under the
++            // barrier lock -> race-free). Compute this step's hot set from the bounds (no K read),
++            // evict cold pages that are currently resident (reclaim-to-file), and mark hot pages
++            // resident (the parallel attention below faults them in). Needs RC_KV_DISK (mmap) +
++            // MAINTAIN=1 (rescan re-reads all K, faulting every page back -> defeats the point).
++            // Any divergence between this hot set and the per-head selection is harmless: a
++            // re-selected evicted page faults back from the FILE (no accuracy loss). ----
++            if (cfg->evict && npages > 0) {
++                std::vector<char>  hot((size_t) npages, 0);
++                std::vector<float> qh_v(hd), estp((size_t) npages);
++                std::vector<int>   ord((size_t) npages);
++                int ek = (int) std::lround(cfg->kfrac * (double) npages);
++                ek = ek < 1 ? 1 : (ek > npages ? (int) npages : ek);
++                for (int64_t h = 0; h < n_h; ++h) {                    // union of per-head top-k
++                    const int64_t kvh = h / grp;
++                    const char * qh = (const char *) q->data + h * q->nb[1];
++                    for (int64_t c = 0; c < hd; ++c) qh_v[c] = rc_getf(qh, t * q->nb[2] + c * q->nb[0], q->type);
++                    const float * bkmin = lb.kmin.data() + (kvh * lb.npages) * hd;
++                    const float * bkmax = lb.kmax.data() + (kvh * lb.npages) * hd;
++                    for (int64_t p = 0; p < npages; ++p) {
++                        const float * mn = bkmin + p * hd; const float * mx = bkmax + p * hd;
++                        float e = 0.0f;
++                        for (int64_t c = 0; c < hd; ++c) e += qh_v[c] >= 0.0f ? qh_v[c] * mx[c] : qh_v[c] * mn[c];
++                        estp[p] = e; ord[p] = (int) p;
++                    }
++                    std::partial_sort(ord.begin(), ord.begin() + ek, ord.end(),
++                                      [&](int a, int b) { return estp[a] > estp[b]; });
++                    for (int i = 0; i < ek; ++i) hot[ord[i]] = 1;
++                }
++                if (cfg->sink) hot[0] = 1;
++                for (int r = 1; r <= cfg->recent && npages - r >= 0; ++r) hot[npages - r] = 1;
++
++                RcResidency & rr = g_resid[u->il];
++                if ((int64_t) rr.resident.size() != npages_cap) rr.resident.assign((size_t) npages_cap, 1);
++                for (int64_t p = 0; p < npages; ++p) if (hot[p]) rr.resident[p] = 1;   // faulted by attention
++
++                // evict a page's bytes only when they form ONE contiguous run (kv-heads packed
++                // within the token stride); K always qualifies, V only when non-transposed.
++                const bool k_ok =        (k->nb[2] == n_hkv * k->nb[1]);
++                const bool v_ok = !vt && (v->nb[2] == n_hkv * v->nb[1]);
++                auto flush = [&](int64_t a, int64_t b) {                // evict cold page-run [a,b)
++                    if (a < 0) return;
++                    const int64_t t0 = a * P, t1 = std::min<int64_t>(b * P, n_kv_alloc);
++                    if (t1 <= t0) return;
++                    if (k_ok) g_rc.evicted.fetch_add(
++                        rc_evict_range((char *) k->data, (size_t) t0 * (size_t) k->nb[2],
++                                       (size_t)(t1 - t0) * (size_t) k->nb[2]), std::memory_order_relaxed);
++                    if (v_ok) g_rc.evicted.fetch_add(
++                        rc_evict_range((char *) v->data, (size_t) t0 * (size_t) v->nb[2],
++                                       (size_t)(t1 - t0) * (size_t) v->nb[2]), std::memory_order_relaxed);
++                };
++                // Evict cold-resident pages across the WHOLE allocation [0, npages_cap): pages
++                // beyond the used length are cold zeros faulted in by the init buffer_clear(0);
++                // reclaiming them (they re-fault as zeros from the file) is what actually bounds
++                // process RSS to weights + the hot working set, not the full n_ctx KV file.
++                int64_t run0 = -1;                                     // coalesce cold-resident runs
++                for (int64_t p = 0; p < npages_cap; ++p) {
++                    const bool is_hot = (p < npages) && hot[p];
++                    if (!is_hot && rr.resident[p]) { if (run0 < 0) run0 = p; rr.resident[p] = 0; }
++                    else if (run0 >= 0) { flush(run0, p); run0 = -1; }
++                }
++                if (run0 >= 0) flush(run0, npages_cap);
++
++                if (cfg->stats) {
++                    int64_t res = 0; for (int64_t p = 0; p < npages_cap; ++p) res += rr.resident[p] ? 1 : 0;
++                    g_rc.resident_pages.fetch_add((uint64_t) res, std::memory_order_relaxed);
++                    g_rc.total_pages.fetch_add((uint64_t) npages_cap, std::memory_order_relaxed);
++                }
++            }
 +        }
 +    }
 +    RcBounds & lb = *lbp;                                   // read-only from here (bounds are up to date)
@@ -262,7 +378,7 @@ index dc41d66..2a9692e 100644
  ggml_tensor * llm_graph_context::build_attn_mha(
           ggml_tensor * q,
           ggml_tensor * k,
-@@ -2384,6 +2637,39 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -2384,6 +2753,39 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                   int   il) const {
      const bool v_trans = v->nb[1] > v->nb[2];
  
