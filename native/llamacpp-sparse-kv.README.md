@@ -99,12 +99,17 @@ not DRAM traffic; "dense" is the analytical KV-cache-read-once baseline):
 
 ## Honest scope (what this is and is NOT)
 
-- **Bytes-moved: ~29% of dense at k=.10 (logical). Wall-clock win: NONE yet.** 29%
-  is the memory-bound metric that matters (tok/s ≈ bandwidth / bytes-per-token) but
-  it is a self-instrumented *logical* K/V element count over RAM-resident data, not
-  DRAM traffic, and the op is **single-threaded (`n_tasks=1`) scalar C++** — *slower*
-  than ggml's multi-threaded SIMD dense path. A latency win needs a vectorized,
-  parallel kernel.
+- **Wall-clock: measured, still slower than dense — and the reason is the regime, not
+  just the kernel.** MEASURED decode on 0.5B / ~6k ctx: dense **33 t/s**, sparse op
+  **9.9 t/s** (the per-head attention is now multi-threaded — `n_tasks=MAX`, the cheap
+  bound-fold serialized under a mutex that acts as a barrier; this recovered the op
+  from 4.3 → 9.9 t/s, ~2×, answer unchanged). Still **~3.3× slower**. Two causes: (a)
+  residual scalar/per-element f16 inner loops + custom-op dispatch overhead (a full
+  SIMD kernel would help); (b) **fundamentally, at 0.5B/6k the KV cache is a *minority*
+  of per-token bytes (weights dominate), so by the memory-bound law tok/s ≈ bandwidth /
+  bytes-per-token, KV-sparsity's tok/s ceiling is small *regardless of kernel***. The
+  wall-clock win from KV sparsity is a **large-KV regime** (long context / bigger model,
+  where KV ≳ weights). Accounting (byte-moved %) runs single-threaded so it stays exact.
 - **GQA dilutes query-aware sparsity.** One query head attends 10.7% of positions,
   but dense reads the KV once per *KV* head, so the honest cost is the **union** of
   the 7 grouped heads' selections — 18.9% at k=.10 (~1.8×). A real limitation of
