@@ -66,6 +66,37 @@ class ConsistentHashRing:
                     break
         return out
 
+    def replicas_diverse(self, key, n, classof):
+        """Like `replicas`, but place the `n` replicas on `n` DISTINCT network-independence
+        classes (via `classof(node)->class`, see ramcrusher.placement): clockwise walk that
+        SKIPS any candidate whose class is already represented, so a shard's replicas can't
+        all land in one subnet/co-located group (the targeted-Sybil defense, SWARM.md §5).
+        If the ring has fewer than `n` distinct classes, fill remaining slots with the next
+        distinct nodes and report how many classes were missing.
+        Returns (nodes, diversity_deficit)."""
+        if not self._sorted:
+            raise ValueError("empty ring: no nodes")
+        m = len(self._sorted)
+        start = bisect.bisect(self._sorted, self._hash(key)) % m
+        out, seen_nodes, seen_class = [], set(), set()
+        for j in range(m):                              # pass 1: one node per distinct class
+            node = self._ring[self._sorted[(start + j) % m]]
+            if node in seen_nodes:
+                continue
+            cls = classof(node)
+            if cls in seen_class:
+                continue
+            seen_nodes.add(node); seen_class.add(cls); out.append(node)
+            if len(out) == n:
+                return out, 0
+        for j in range(m):                              # pass 2: not enough classes -> fill distinct nodes
+            node = self._ring[self._sorted[(start + j) % m]]
+            if node not in seen_nodes:
+                seen_nodes.add(node); out.append(node)
+                if len(out) == n:
+                    break
+        return out, max(0, n - len(seen_class))
+
     def nodes(self):
         return sorted(self._nodes)
 
