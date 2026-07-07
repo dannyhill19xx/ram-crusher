@@ -1,8 +1,8 @@
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index dc41d66..9636a59 100644
+index dc41d66..2a9692e 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2372,6 +2372,253 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+@@ -2372,6 +2372,259 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
      return pos_bias;
  }
  
@@ -109,6 +109,11 @@ index dc41d66..9636a59 100644
 +            (long long)v->ne[0],(long long)v->ne[1],(long long)v->ne[2],
 +            (long long)mask->ne[0],(long long)mask->ne[1], (int)(v->nb[1] > v->nb[2]));
 +    }
++    // ggml passes the graph-global nth to a custom op regardless of its n_tasks, so a
++    // path that must be single-threaded MUST self-guard. The stats/accounting path runs
++    // on ith==0 only (processes ALL heads) so the byte counters are exact; the perf path
++    // runs on all threads (per-head partition) and skips accounting.
++    if (cfg->stats && ith != 0) return;
 +    const bool    vt  = v->nb[1] > v->nb[2];
 +    const int64_t hd = q->ne[0], n_h = q->ne[1], n_tok = q->ne[2];
 +    const int64_t n_hkv = k->ne[1], n_kv_alloc = k->ne[2];
@@ -193,7 +198,8 @@ index dc41d66..9636a59 100644
 +    int kk = (int) std::lround(cfg->kfrac * (double) npages);
 +    kk = kk < 1 ? 1 : (kk > npages ? (int) npages : kk);
 +    uint64_t loc_selpos = 0;
-+    for (int64_t h = ith; h < n_h; h += nth) {
++    const int64_t hstep = cfg->stats ? 1 : nth;   // stats: ith==0 does ALL heads (exact); perf: partition
++    for (int64_t h = ith; h < n_h; h += hstep) {
 +        const int64_t kvh = h / grp;
 +        const char * qh = (const char *) q->data + h   * q->nb[1];
 +        const char * kh = (const char *) k->data + kvh * k->nb[1];
@@ -256,7 +262,7 @@ index dc41d66..9636a59 100644
  ggml_tensor * llm_graph_context::build_attn_mha(
           ggml_tensor * q,
           ggml_tensor * k,
-@@ -2384,6 +2631,39 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -2384,6 +2637,39 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                   int   il) const {
      const bool v_trans = v->nb[1] > v->nb[2];
  
@@ -279,11 +285,11 @@ index dc41d66..9636a59 100644
 +            { std::lock_guard<std::mutex> lk(g_bmtx); ud = &g_ud[il]; ud->cfg = &g_rc; ud->il = il; ud->scale = kq_scale; }
 +            ggml_tensor * args[4] = { q, k, v, kq_mask };
 +            // Parallel per-head attention; the cheap bound-fold is serialized under g_bmtx
-+            // (every thread passes it before attending -> acts as a barrier). Stats runs go
-+            // single-threaded so the verified byte-accounting stays exact.
-+            const int nt = g_rc.stats ? 1 : GGML_N_TASKS_MAX;
++            // (every thread passes it before attending -> mutual-exclusion + happens-before, so
++            // no thread attends on mid-fold bounds). The op SELF-GUARDS to ith==0 for the stats
++            // path (ggml ignores n_tasks for forcing single-thread), so accounting stays exact.
 +            ggml_tensor * kqv = ggml_custom_4d(ctx0, q->type, q->ne[0], q->ne[1], q->ne[2], q->ne[3],
-+                                               args, 4, rc_sparse_attn_forward, nt, ud);
++                                               args, 4, rc_sparse_attn_forward, GGML_N_TASKS_MAX, ud);
 +            ggml_tensor * cur = ggml_cont_2d(ctx0, kqv, kqv->ne[0]*kqv->ne[1], kqv->ne[2]*kqv->ne[3]);
 +            if (!cparams.offload_kqv) {
 +                ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);

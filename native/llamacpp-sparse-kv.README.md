@@ -28,8 +28,12 @@ Bound handling has two modes: **rescan (default, always correct)** recomputes ea
 page's min/max from live K every step (immune to in-place KV mutation and reuse);
 **maintain (`RC_KV_MAINTAIN=1`, opt-in)** folds only the new token's key each step
 (O(1)/token) — faster but valid ONLY for a single monotonically-growing sequence
-(see preconditions below). The op runs single-threaded (`n_tasks=1`) so cross-step
-state needs no locking within one context.
+(see preconditions below). The per-head attention runs **multi-threaded**
+(`n_tasks=MAX`); cross-step bound state is protected by a mutex whose critical
+section (the O(1) fold) also acts as a barrier before any thread attends. The
+byte-accounting path (`RC_KV_STATS`) self-guards to thread 0 (`if (stats && ith
+!= 0) return;`) so its numbers stay exact — `n_tasks=1` would **not** suffice,
+since ggml ignores it and threads a custom op with the graph-global count anyway.
 
 Enabled/tuned by env vars (dense when unset):
 `RC_KV_TOPK=1 RC_KV_PAGE=32 RC_KV_KFRAC=0.10 RC_KV_RECENT=2 RC_KV_SINK=1 RC_KV_MAINTAIN=1 RC_KV_STATS=1`,
