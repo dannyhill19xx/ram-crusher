@@ -140,10 +140,36 @@ class SybilGuard:
     def quorum_controlled_by(self, peers, shard_id: str) -> bool:
         """True iff the given set of `peers` (e.g. an attacker's identities) between
         them hold a MAJORITY of the PROVEN replicas of `shard_id` — i.e. they could
-        outvote honest replicas in quorum. Used by the spike to show what each layer
-        changes about targeted quorum capture."""
+        outvote honest replicas in quorum. This is the OLD raw-identity rule; it is
+        left intact because it DOCUMENTS the targeted-Sybil hole (a same-subnet clone
+        fleet captures it). `quorum_controlled_by_diverse` is the fix."""
         holders = [p for p in self._proven if shard_id in self._proven[p] and self.weight(p) > 0]
         if not holders:
             return False
         attacker = [p for p in holders if p in set(peers)]
         return len(attacker) * 2 > len(holders)
+
+    def quorum_controlled_by_diverse(self, peers, shard_id: str, classof) -> bool:
+        """Diversity-gated quorum (the targeted-Sybil FIX, SWARM.md §5): among peers that
+        PROVED possession of `shard_id` (the per-shard zero-evidence gate — no cross-shard
+        reputation laundering), group holders by network-independence class (`classof`,
+        see ramcrusher.placement) and give each class ONE saturating vote. A class counts
+        for the attacker iff the attacker holds a strict majority WITHIN that class, so
+        cloning a shard onto N same-class VMs adds non-increasing weight (Game-of-Coding,
+        arXiv:2410.05540). The attacker captures iff it controls a strict majority of the
+        DISTINCT classes serving the shard — i.e. it must acquire genuinely independent
+        network positions, not just more VMs.
+
+        Honest residual: a funded attacker renting genuinely-diverse infrastructure buys
+        real distinct classes and still captures — a cost floor, not a solution
+        (Scarcity Is Not Enough, arXiv:2605.29651)."""
+        holders = [p for p in self._proven if shard_id in self._proven[p] and self.weight(p) > 0]
+        if not holders:
+            return False
+        atk = set(peers)
+        by_class = {}
+        for p in holders:
+            by_class.setdefault(classof(p), []).append(p)
+        attacker_classes = sum(1 for ps in by_class.values()
+                               if sum(p in atk for p in ps) * 2 > len(ps))
+        return attacker_classes * 2 > len(by_class)
