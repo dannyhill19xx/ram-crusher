@@ -51,10 +51,19 @@ stack (`RC_KV_DISK` + `RC_KV_TOPK` + maintained bounds) co-runs correctly (same
 `91473`, op stats print together).
 
 **Honest scope — this is plumbing + a structural property, NOT a measured capacity win:**
-- **RSS is NOT reduced here.** A `MAP_SHARED` file mapping's pages still live in
-  the OS page cache (RAM) until reclaimed; nothing induced memory pressure, no
-  explicit eviction (`madvise(DONTNEED)`/`DiscardVirtualMemory`) is done, and the
-  eager `buffer_clear(0)` faults every page once at init. No `>RAM` context was run.
+- **RSS is NOT reduced *here* (in the llama.cpp path).** A `MAP_SHARED` file
+  mapping's pages still live in the OS page cache (RAM) until reclaimed; this path
+  induces no memory pressure and does no explicit eviction, and the eager
+  `buffer_clear(0)` faults every page once at init. No `>RAM` context was run.
+- **The eviction primitive it would need IS measured (in isolation).**
+  `spike/mmap_evict_rss.py` proves the missing OS mechanism on a real file mapping:
+  after touching a 512 MB mapping (RSS +537 MB), evicting the 90% cold pages via
+  Win32 `VirtualUnlock` (POSIX `madvise(MADV_DONTNEED)`) **releases 89% of the
+  working set** (RSS → +61 MB), and re-reading the evicted pages returns **intact
+  data faulted back from the file** (reclaim-to-file, not swap — the F3 property).
+  So resident RAM can be bounded to the *selected* working set. **Still not wired**
+  into llama.cpp's decode loop (evict the pages the selector rejects each step),
+  and **no `>RAM` run** — that fusion + a true over-RAM context is the remaining step.
 - **The structural property (real, in-principle):** because the KV is *file*-backed,
   under pressure the OS reclaims its **clean** pages back to the file — **not to
   swap** (the F3 cliff for anonymous memory). But dirty (recently-written) KV pages
