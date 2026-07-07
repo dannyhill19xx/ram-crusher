@@ -16,6 +16,10 @@ class Chunk:
     tokens: int          # word-count proxy (real tokenizer applied at window/engine layer)
     source: str
     position: int
+    kind: str = None       # entity kind for links: "event"|"post"|"community"|"comment"
+    ref_id: str = None     # club entity id (Guid string) for {links}
+    domain_id: str = None  # Department.Id / Conversation.Id for domain[] filtering
+    title: str = None      # human title for the link
 
 
 class ContextStore:
@@ -42,6 +46,24 @@ class ContextStore:
                 cid = len(self.chunks)
                 self.chunks.append(Chunk(id=cid, text=piece, tokens=len(piece_words),
                                          source=source, position=cid))
+        self.retriever.index(self.chunks)
+
+    def ingest_docs(self, docs, source="corpus"):
+        """Like ingest(), but each doc is a dict {text, kind?, ref_id?, domain_id?, title?}
+        whose metadata is stamped onto every chunk it produces (for links + domain filter)."""
+        step = self.chunk_tokens - self.overlap
+        for doc in docs:
+            words = doc["text"].split()
+            for i in range(0, len(words), step):
+                piece_words = words[i:i + self.chunk_tokens]
+                piece = " ".join(piece_words)
+                if not piece.strip():
+                    continue
+                cid = len(self.chunks)
+                self.chunks.append(Chunk(
+                    id=cid, text=piece, tokens=len(piece_words), source=source, position=cid,
+                    kind=doc.get("kind"), ref_id=doc.get("ref_id"),
+                    domain_id=doc.get("domain_id"), title=doc.get("title")))
         self.retriever.index(self.chunks)
 
     def retrieve(self, query, k=5):
