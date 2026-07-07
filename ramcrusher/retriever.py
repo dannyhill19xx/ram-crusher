@@ -33,6 +33,23 @@ def _words(text):
     return [w for w in _WORD.findall(text.lower()) if w not in STOPWORDS]
 
 
+_CYR = re.compile(r"[а-яё]")
+
+
+def make_stemmer():
+    """RU+EN snowball stemmer callable (word -> stem). Essential for Russian recall:
+    BM25 is exact-match, so without stemming inflected forms ('инвестиции' vs
+    'инвестициям') never match. Cyrillic tokens use the Russian stemmer, others English.
+    Opt-in (BM25Retriever(stemmer=make_stemmer())) so English behaviour is unchanged."""
+    import snowballstemmer
+    ru = snowballstemmer.stemmer("russian")
+    en = snowballstemmer.stemmer("english")
+
+    def stem(word):
+        return ru.stemWord(word) if _CYR.search(word) else en.stemWord(word)
+    return stem
+
+
 class Retriever:
     def index(self, chunks):
         raise NotImplementedError
@@ -47,15 +64,20 @@ class Retriever:
 
 
 class BM25Retriever(Retriever):
-    def __init__(self, k1=1.5, b=0.75):
+    def __init__(self, k1=1.5, b=0.75, stemmer=None):
         self.k1, self.b = k1, b
+        self.stem = stemmer          # optional word->stem callable (e.g. make_stemmer())
         self._chunks = []
+
+    def _terms(self, text):
+        ws = _words(text)
+        return [self.stem(w) for w in ws] if self.stem else ws
 
     def index(self, chunks):
         self._chunks = list(chunks)
         self._tf, self._len, self._df = [], [], {}
         for c in self._chunks:
-            terms = _words(c.text)
+            terms = self._terms(c.text)
             tf = {}
             for t in terms:
                 tf[t] = tf.get(t, 0) + 1
@@ -71,7 +93,7 @@ class BM25Retriever(Retriever):
         return math.log(1 + (n - nt + 0.5) / (nt + 0.5))
 
     def scores(self, query):
-        qs = set(_words(query))
+        qs = set(self._terms(query))
         out = []
         for i in range(len(self._chunks)):
             tf, dl, s = self._tf[i], self._len[i] or 1, 0.0
