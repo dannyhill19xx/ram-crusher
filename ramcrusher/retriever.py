@@ -9,16 +9,24 @@ embedding backend (llama.cpp embeddings, sentence-transformers, ...).
 import math
 import re
 
-_WORD = re.compile(r"[A-Za-z0-9]+")
+# \w is Unicode-aware in Python 3 (matches Cyrillic, Latin, digits); exclude "_".
+# Fixes the Atlanty blocker: the old [A-Za-z0-9]+ produced 0 tokens on Russian text.
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 # Common function words carry no retrieval signal; without removing them BM25
 # scores by stopword frequency (spurious), which pollutes hybrid fusion and
 # defeats the adaptive no-signal gate on no-lexical-overlap queries.
 STOPWORDS = frozenset(
-    "a an the of to in on at for and or is are was were be been being this that "
-    "these those it its as by with from into over under out up down off no not "
-    "what which who whom whose where when why how do does did can could would "
-    "should i you he she they we me my your his her their our them us".split())
+    ("a an the of to in on at for and or is are was were be been being this that "
+     "these those it its as by with from into over under out up down off no not "
+     "what which who whom whose where when why how do does did can could would "
+     "should i you he she they we me my your his her their our them us "
+     # Russian function words (no retrieval signal):
+     "и в во не что он на я с со как а то все она так его но да ты к у же вы за бы "
+     "по только ее мне было вот от меня еще нет о из ему теперь когда даже ну вдруг "
+     "ли если уже или ни быть был него до вас нибудь опять уж вам ведь там потом себя "
+     "ничего ей может они тут где есть надо ней для мы тебя их чем была сам чтобы без "
+     "это эта эти этот того про под над об при").split())
 
 
 def _words(text):
