@@ -10,8 +10,9 @@ from ramcrusher.window import assemble
 SYSTEM_PROMPT = (
     "Ты — Atlanty GPT, комьюнити-менеджер бизнес-клуба «Атланты». "
     "Отвечай СТРОГО на русском языке, кратко (1–3 предложения), простым текстом. "
-    "Используй только факты из контекста ниже; ничего не выдумывай. "
-    "Если в контексте нет ответа — коротко скажи, что информации нет. "
+    "Используй ТОЛЬКО факты из контекста ниже. Не добавляй ничего от себя и не рассуждай "
+    "сверх этих фактов — закончи ответ сразу после них. "
+    "Если ответа в контексте нет — сообщи, что в базе клуба нет информации по этому вопросу. "
     "Без хэштегов, эмодзи, повторов и служебных пометок."
 )
 _WORDS = lambda s: len(s.split())          # word-count token proxy (llama.cpp enforces n_ctx)
@@ -34,10 +35,12 @@ def _fresh_boost(chunk, score):
 
 
 def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_tokens,
-                      reranker=None, retrieve_k=20, rerank_top=5):
+                      reranker=None, retrieve_k=20, rerank_top=5, rerank_min_score=None):
     """Return (prompt, links). Retrieve WIDE (BM25, retrieve_k), optionally rerank and keep
     only the top `rerank_top` (shrinks the prompt -> cuts prefill/TTFT), then knapsack-pack
-    under the token budget. `domain` = list of domain_id to keep (empty = all)."""
+    under the token budget. `rerank_min_score` (if set) DROPS reranked chunks below that
+    cross-encoder score — weak/irrelevant chunks are removed, and if none survive the context
+    is empty so the model abstains ("нет информации"). `domain` = domain_id to keep (empty=all)."""
     scored = store.retrieve_scored(question, k=retrieve_k)
     domain_set = set(domain or [])
     surviving = []                                   # [(chunk, relevance_score)]
@@ -48,8 +51,11 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
             continue
         surviving.append((chunk, sc))
 
-    if reranker is not None and surviving:            # cross-encoder rerank -> top few
-        picked = reranker.rank(question, [ch for ch, _ in surviving])[:rerank_top]
+    if reranker is not None and surviving:            # cross-encoder rerank -> threshold -> top few
+        ranked = reranker.rank(question, [ch for ch, _ in surviving])
+        if rerank_min_score is not None:
+            ranked = [(ch, s) for ch, s in ranked if s >= rerank_min_score]
+        picked = ranked[:rerank_top]
     else:                                             # no reranker: BM25 order, still cap
         surviving.sort(key=lambda p: p[1], reverse=True)
         picked = surviving[:rerank_top]

@@ -54,10 +54,14 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
     @app.post("/chat")
     def chat(req: ChatRequest):
         def gen():
-            # 1) semantic answer cache — a hit skips retrieval + prefill + decode entirely.
             cache = state["cache"]
-            if cache is not None:
-                hit = cache.get(req.question)
+            # Cache is scoped by domain[] (never serve a D1 answer to a D2 query) and is
+            # DISABLED for fresh=true (time-sensitive queries must not be cached).
+            scope = "|".join(sorted(req.domain or []))
+            use_cache = cache is not None and not req.fresh
+            # 1) semantic answer cache — a hit skips retrieval + prefill + decode entirely.
+            if use_cache:
+                hit = cache.get(req.question, scope=scope)
                 if hit is not None:
                     answer, links = hit
                     yield _sse("token", {"delta": answer})
@@ -69,14 +73,18 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
                     prompt, links = retrieve_and_pack(
                         state["store"], req.question, req.domain, req.fresh,
                         cfg.rag_context_tokens, reranker=state["reranker"],
-                        retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top)
+                        retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top,
+                        rerank_min_score=cfg.rerank_min_score)
                     parts = []
                     for delta in state["streamer"].stream(prompt, req.max_tokens or cfg.max_tokens):
                         parts.append(delta)
                         yield _sse("token", {"delta": delta})
                     yield _sse("done", {"links": links, "cached": False})
-                if cache is not None:
-                    cache.put(req.question, "".join(parts), links)
+                answer = "".join(parts).strip()
+                # Only cache GOOD answers — never an empty reply or an abstain ("no info"),
+                # so a transient bad answer isn't served to future users.
+                if use_cache and len(answer) >= 3 and "нет информации" not in answer.lower():
+                    cache.put(req.question, answer, links, scope=scope)
             except Exception as ex:                       # never 5xx mid-stream; caller falls back
                 yield _sse("error", {"message": str(ex)})
         return StreamingResponse(gen(), media_type="text/event-stream")

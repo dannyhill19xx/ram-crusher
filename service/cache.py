@@ -17,27 +17,32 @@ class SemanticCache:
         self.embed_fn = embed_fn        # str -> vector (list[float])
         self.threshold = threshold
         self.max_entries = max_entries
-        self._entries = []              # [(unit_vec, query, answer, links)]
+        self._entries = []              # [(scope, unit_vec, query, answer, links)]
 
-    def get(self, query):
-        """Return (answer, links) on a cosine hit >= threshold, else None."""
+    def get(self, query, scope=""):
+        """Return (answer, links) on a cosine hit >= threshold WITHIN the same scope, else None.
+        `scope` partitions the cache by RAG filter (e.g. sorted domain[]) so a D1-scoped answer
+        is never served to a D2 query with the same text — a documented false-hit bug pattern."""
         if not self._entries:
             return None
         q = _norm(self.embed_fn(query))
         best, bi = -1.0, -1
-        for i, (v, _, _, _) in enumerate(self._entries):
+        for i, (sc, v, _, _, _) in enumerate(self._entries):
+            if sc != scope:
+                continue
             s = sum(a * b for a, b in zip(q, v))
             if s > best:
                 best, bi = s, i
-        if best >= self.threshold:
-            _, _, answer, links = self._entries[bi]
-            return answer, links
+        if bi >= 0 and best >= self.threshold:
+            entry = self._entries.pop(bi)
+            self._entries.append(entry)     # LRU: move the hit to the most-recently-used end
+            return entry[3], entry[4]
         return None
 
-    def put(self, query, answer, links):
-        self._entries.append((_norm(self.embed_fn(query)), query, answer, links))
+    def put(self, query, answer, links, scope=""):
+        self._entries.append((scope, _norm(self.embed_fn(query)), query, answer, links))
         if len(self._entries) > self.max_entries:
-            self._entries.pop(0)        # FIFO eviction (oldest out)
+            self._entries.pop(0)        # evict least-recently-used (front)
 
 
 def make_cache(injected=None, threshold=0.93, model_name="intfloat/multilingual-e5-small"):
