@@ -37,6 +37,10 @@ The Russian speed lever = a Russian-dense tokenizer (fewer tokens per RU word �
 
 Rejected: **QVikhr-3-4B** (Apache, good RU **but stock Qwen3 tokenizer → NO speed gain**); **T-pro-it-2.0/2.1** (32B, Q4 ~20 GB > VM); **Qwen2.5-3B** (non-commercial). Caveat (Doklady 2025): tokenizer adaptation lowers fertility but can cause MERA/MMLU forgetting (LEP mitigates) → **validate RU quality on a golden set**.
 
-**Rollout (variant B):** add config profiles → measure **tokenizer fertility** (tokens/RU-word) RuadaptQwen3-4B vs Qwen2.5 on the RU golden set → download the GGUF → A/B **TTFT + decode + RU recall/quality** vs current → pick per tier. (Speedup is proportional to the fertility cut; expect ≈1.6–2× on Russian per Ruadapt's measured "up to 100%".)
+**Rollout (variant B) — status:**
+- ✅ config profiles added (`ruadapt-qwen3-4b`, `t-lite-2.1`); `qwen2.5-3b` flagged non-commercial.
+- ✅ **tokenizer fertility MEASURED** (`spike/ru_tokenizer_fertility.py`, club-like RU): stock Qwen2.5 **2.73 tok/word** vs **RuadaptQwen3-4B 1.73** and **T-lite-it-2.1 1.73** → **1.58× fewer tokens** (both) → ~1.58× less prefill+decode on Russian + 1.58× more RU per context. (Honest: below the vendor "up to 2×", which is context-length-dependent.)
+- ⏭ **end-to-end GGUF latency/quality bench → run on the VM.** The 2.49 GB GGUF download here was impractically slow (~7 MB/min unauthenticated). On the VM (has bandwidth + is the target): `huggingface-cli download RefalMachine/RuadaptQwen3-4B-Instruct-GGUF Q4_K_M.gguf`, set `RAG_MODEL=ruadapt-qwen3-4b RAG_MODEL_PATH=.../Q4_K_M.gguf`, then `python -m spike.atlanty_latency` + `spike.atlanty_rag_eval` A/B vs current. Expected ≈1.5× RU speedup + commercial-safe Apache license + likely better RU quality (validate — adaptation can cause forgetting).
+- Gen params for RuadaptQwen3-4B: temp 0.0–0.3, top_p 0.85–0.95, repetition_penalty **1.0 for RAG**; non-thinking Instruct (do not use the separate Hybrid variant).
 
 Sources: RAGFlow/kotaemon/anything-llm docs; FlashRank; clouatre-labs/rag-reranking-benchmarks; vCache (arXiv:2502.03771); Redis LangCache; TrueFoundry cache-key; arXiv:2605.24718 (tokenizer tax); RefalMachine & t-tech HF cards; qwenlm.github.io/blog/qwen2.5 (license); Doklady S1064562425700395.
