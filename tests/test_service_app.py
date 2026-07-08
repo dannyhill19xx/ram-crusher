@@ -2,6 +2,11 @@ import json
 from fastapi.testclient import TestClient
 from service.app import create_app
 from service.rag import build_index
+from service.cache import SemanticCache
+
+_VOCAB = ["митап", "спикер", "инвестиции", "когда", "клуб"]
+def _emb(t):
+    return [float(t.lower().count(w)) for w in _VOCAB]
 
 
 def _docs():
@@ -49,6 +54,32 @@ def test_chat_streams_tokens_then_done_with_links():
     assert "".join(tokens) == "Ответ готов."
     assert len(done) == 1
     assert all(l["ref_id"] == "E1" for l in done[0]["data"]["links"])   # domain=D1 -> only E1
+
+
+def test_cache_hit_short_circuits_without_calling_model():
+    store = build_index(_docs())
+    def boom(prompt, max_tokens):
+        raise AssertionError("model must NOT be called on a cache hit")
+        yield  # pragma: no cover
+    cache = SemanticCache(_emb, threshold=0.9)
+    cache.put("когда митап и кто спикер", "Готовый ответ.", [{"kind": "event", "ref_id": "E1"}])
+    app = create_app(store=store, stream_fn=boom, cache=cache)
+    events = _parse_sse(TestClient(app).post("/chat", json={"question": "когда митап спикер"}).text)
+    done = [e for e in events if e["event"] == "done"]
+    assert done and done[0]["data"]["cached"] is True
+    assert "Готовый ответ." in "".join(e["data"]["delta"] for e in events if e["event"] == "token")
+
+
+def test_cache_miss_then_populates():
+    store = build_index(_docs())
+    fake = lambda p, m: iter(["Ответ ", "из ", "модели."])
+    cache = SemanticCache(_emb, threshold=0.9)
+    client = TestClient(create_app(store=store, stream_fn=fake, cache=cache))
+    events = _parse_sse(client.post("/chat", json={"question": "когда митап и кто спикер",
+                                                   "domain": ["D1"]}).text)
+    assert any(e["event"] == "done" and e["data"]["cached"] is False for e in events)
+    hit = cache.get("когда митап спикер")            # near-identical query now hits
+    assert hit is not None and "из" in hit[0]
 
 
 def test_chat_error_event_when_generation_fails():

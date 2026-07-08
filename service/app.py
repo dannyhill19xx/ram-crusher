@@ -1,7 +1,12 @@
 """FastAPI sidecar: POST /chat (SSE), GET /health, POST /reindex. Streams tokens as the
 model generates (fast perceived latency), then a final `done` event with citation links.
-Any generation failure emits an `error` event so the .NET caller falls back to rule-based."""
+Any generation failure emits an `error` event so the .NET caller falls back to rule-based.
+
+Serving hardening (spec NOW-3): a semantic answer cache short-circuits repeats (no model
+call); a single-flight lock serializes generation so two requests never contend for the
+4 vCPUs / OOM the swap-0 box; an injectable reranker shrinks the prompt before generation."""
 import json
+import threading
 
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
@@ -24,17 +29,21 @@ def _sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=None):
+def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=None,
+               reranker=None, cache=None):
     cfg = cfg or RagConfig()
     app = FastAPI(title="Atlanty RAG sidecar")
-    state = {"store": store, "streamer": Streamer(stream_fn) if stream_fn else None}
+    state = {"store": store, "streamer": Streamer(stream_fn) if stream_fn else None,
+             "reranker": reranker, "cache": cache}
+    gen_lock = threading.Lock()          # single-flight: one generation at a time (4 vCPU / swap-0)
 
     @app.get("/health")
     def health():
         st = state["store"]
         ok = st is not None and state["streamer"] is not None
         return {"status": "ok" if ok else "loading", "model": cfg.model_key,
-                "chunks": len(st) if st is not None else 0}
+                "chunks": len(st) if st is not None else 0,
+                "cache": (len(state["cache"]._entries) if state["cache"] else 0)}
 
     @app.post("/reindex")
     def reindex():
@@ -45,13 +54,30 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
     @app.post("/chat")
     def chat(req: ChatRequest):
         def gen():
+            # 1) semantic answer cache — a hit skips retrieval + prefill + decode entirely.
+            cache = state["cache"]
+            if cache is not None:
+                hit = cache.get(req.question)
+                if hit is not None:
+                    answer, links = hit
+                    yield _sse("token", {"delta": answer})
+                    yield _sse("done", {"links": links, "cached": True})
+                    return
+            # 2) miss -> serialize generation (single-flight) so only one prefill/decode runs.
             try:
-                prompt, links = retrieve_and_pack(
-                    state["store"], req.question, req.domain, req.fresh, cfg.rag_context_tokens)
-                for delta in state["streamer"].stream(prompt, req.max_tokens or cfg.max_tokens):
-                    yield _sse("token", {"delta": delta})
-                yield _sse("done", {"links": links})
-            except Exception as ex:                       # never 5xx mid-stream; signal + let caller fall back
+                with gen_lock:
+                    prompt, links = retrieve_and_pack(
+                        state["store"], req.question, req.domain, req.fresh,
+                        cfg.rag_context_tokens, reranker=state["reranker"],
+                        retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top)
+                    parts = []
+                    for delta in state["streamer"].stream(prompt, req.max_tokens or cfg.max_tokens):
+                        parts.append(delta)
+                        yield _sse("token", {"delta": delta})
+                    yield _sse("done", {"links": links, "cached": False})
+                if cache is not None:
+                    cache.put(req.question, "".join(parts), links)
+            except Exception as ex:                       # never 5xx mid-stream; caller falls back
                 yield _sse("error", {"message": str(ex)})
         return StreamingResponse(gen(), media_type="text/event-stream")
 
