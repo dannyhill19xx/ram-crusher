@@ -10,10 +10,23 @@ Anthropic chat: data stays in the club's perimeter, no per-token cost, answers w
 - `GET /health` — `{status, model, chunks}`.
 - `POST /reindex` — rebuild the index from Postgres.
 
+## Implemented speedups ("NOW" block, see `docs/optimization/2026-07-08-atlanty-speedup-plan.md`)
+- **Native AVX-512 build** — `Dockerfile.rag` forces a from-source `llama-cpp-python` compile with
+  Zen4 AVX-512/VNNI/BF16 and asserts `AVX512=1` (pip wheels are AVX2-only — up to ~10× prefill lost).
+- **Cross-encoder rerank → top-k** (`rerank.py`, FlashRank) — retrieve wide, keep few chunks ⇒ small prompt.
+- **Hard small context budget** (`RAG_CONTEXT_TOKENS`) + Russian-stemmed BM25 ⇒ short, high-recall prompt.
+- **Semantic answer cache** (`cache.py`, fastembed) — repeats bypass retrieval+prefill+decode.
+- **Single-flight + warm model** (`app.py`/`entry.py`) — one generation at a time on 4 vCPU; no cold start.
+- **Strict RU "only-from-context, concise" prompt + tight stops** — contains small-model rambling/code-switch.
+- **imatrix-calibrated Q4_K_M** on Russian text — free quality (see `docs/optimization/imatrix-recipe.md`).
+- **Prompt-lookup decoding** — wired but **default OFF** (`RAG_PROMPT_LOOKUP=0`): lossless, but measured
+  slower on this CPU in one test; enable + measure on the VM if the answer echoes context enough.
+
 ## Config (env, see `service/config.py`)
 `RAG_MODEL=qwen2.5-3b|qwen2.5-7b` · `RAG_MODEL_PATH=…gguf` · `RAG_PG_DSN=postgres://…` ·
 `RAG_RAM_BUDGET_GB=8` (match the container mem_limit) · `RAG_CONTEXT_TOKENS=256` (small ⇒ fast TTFT) ·
-`RAG_N_CTX=1024` · `RAG_MAX_TOKENS=384` · `RAG_THREADS=4`.
+`RAG_N_CTX=1024` · `RAG_MAX_TOKENS=384` · `RAG_THREADS=4` · `RAG_THREADS_BATCH=4` ·
+`RAG_RETRIEVE_K=20` · `RAG_RERANK_TOP=4` · `RAG_CACHE_THRESHOLD=0.95` · `RAG_PROMPT_LOOKUP=0`.
 
 ## Run (local)
 ```

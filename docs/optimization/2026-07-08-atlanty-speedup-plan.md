@@ -117,3 +117,13 @@ justine.lol/matmul & mozilla-ai/llamafile #450; arXiv:2601.14277 (quant eval); A
 Retrieval; FlagEmbedding BGE-reranker-v2-m3; Qwen3-Reranker; FlashRank; LLMLingua-2; ik_llama.cpp;
 RefalMachine/RuadaptQwen3; T-Bank T-lite-it-2.1 / T-pro-it-2.0 (arXiv Dec 2025); GigaChat 3.1
 Lightning (Sber). Full structured findings: workflow `atlanty-speedup-tech-sweep` journal.
+
+
+## Update 2026-07-08 (implementation of the NOW block)
+All 6 NOW items are implemented in `service/` (rerank, hard budget, static-prefix prompt + warm +
+single-flight + OOM, imatrix recipe + strict RU prompt + tight stops, prompt-lookup, semantic cache)
+and the AVX-512 build is forced in `Dockerfile.rag`. **Empirical correction:** prompt-lookup decoding
+measured SLOWER on the dev CPU in an E2E test (20.6s vs 12.3s) — set **default OFF** (`RAG_PROMPT_LOOKUP=0`),
+enable only if a VM measurement shows a win (matches the scout's 'CPU-uncertain'). The strict
+'answer exactly X if unknown' prompt backfired on the 3B (hashtags + contradiction) → softened to a
+concise 'only-from-context, always Russian, no hashtags' prompt; grounded RU answers are now clean.
