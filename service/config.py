@@ -11,10 +11,17 @@ GB = 1000 ** 3
 
 # Q4_K_M weight sizes are approximate; verified against the GGUF at load. GQA-aware KV heads.
 MODELS = {
+    # NOTE: qwen2.5-3b is license qwen-research (NON-COMMERCIAL) — do NOT ship it for a paid
+    # club. 7b is Apache-2.0. The RU-adapted models below are Apache-2.0 + Russian-dense tokenizer.
     "qwen2.5-7b": ModelProfile(name="qwen2.5-7b-instruct-q4", n_layers=28, n_kv_heads=4,
                                head_dim=128, dtype_bytes=0.5, weight_bytes=int(4.7 * GB)),
     "qwen2.5-3b": ModelProfile(name="qwen2.5-3b-instruct-q4", n_layers=36, n_kv_heads=2,
                                head_dim=128, dtype_bytes=0.5, weight_bytes=int(2.0 * GB)),
+    # variant B — Russian-dense tokenizer, Apache-2.0, first-party GGUF (verified 2026-07-09):
+    "ruadapt-qwen3-4b": ModelProfile(name="ruadapt-qwen3-4b-instruct-q4", n_layers=36, n_kv_heads=8,
+                                     head_dim=128, dtype_bytes=0.5, weight_bytes=int(2.6 * GB)),
+    "t-lite-2.1": ModelProfile(name="t-lite-it-2.1-q4", n_layers=36, n_kv_heads=8,
+                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(5.1 * GB)),
 }
 
 
