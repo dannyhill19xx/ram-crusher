@@ -32,23 +32,42 @@ def _fresh_boost(chunk, score):
     return score * (1.15 if chunk.kind in ("event", "post") else 1.0)
 
 
-def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_tokens):
-    """Return (prompt, links). `domain` = list of domain_id to keep (empty = all)."""
-    scored = store.retrieve_scored(question, k=12)
+def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_tokens,
+                      reranker=None, retrieve_k=20, rerank_top=5):
+    """Return (prompt, links). Retrieve WIDE (BM25, retrieve_k), optionally rerank and keep
+    only the top `rerank_top` (shrinks the prompt -> cuts prefill/TTFT), then knapsack-pack
+    under the token budget. `domain` = list of domain_id to keep (empty = all)."""
+    scored = store.retrieve_scored(question, k=retrieve_k)
     domain_set = set(domain or [])
-    cand_chunk = []
+    surviving = []                                   # [(chunk, relevance_score)]
     for chunk, sc in scored:
         if domain_set and chunk.domain_id not in domain_set:
             continue
         if sc <= 0:
             continue
-        s = _fresh_boost(chunk, sc) if fresh else sc
-        cand_chunk.append((Candidate(text=chunk.text, tokens=_WORDS(chunk.text), score=s), chunk))
+        surviving.append((chunk, sc))
+
+    if reranker is not None and surviving:            # cross-encoder rerank -> top few
+        picked = reranker.rank(question, [ch for ch, _ in surviving])[:rerank_top]
+    else:                                             # no reranker: BM25 order, still cap
+        surviving.sort(key=lambda p: p[1], reverse=True)
+        picked = surviving[:rerank_top]
+
+    # Pack under budget. Use a positive rank-descending score (robust to negative
+    # cross-encoder logits); keep the real relevance for the link display.
+    cand_chunk, real = [], {}
+    n = len(picked)
+    for idx, (chunk, rel) in enumerate(picked):
+        pack_score = float(n - idx)
+        if fresh:
+            pack_score = _fresh_boost(chunk, pack_score)
+        cand = Candidate(text=chunk.text, tokens=_WORDS(chunk.text), score=pack_score)
+        cand_chunk.append((cand, chunk)); real[id(cand)] = rel
     by_id = {id(c): ch for c, ch in cand_chunk}
     sel = _policy.select([c for c, _ in cand_chunk], budget=budget_tokens)
     kept_chunks = [by_id[id(c)] for c in sel.kept]
     prompt = assemble(SYSTEM_PROMPT, None, [ch.text for ch in kept_chunks], question)
-    # links: dedup by (kind, ref_id), best score first
+    # links: dedup by (kind, ref_id), best relevance first
     seen, links = set(), []
     for c in sel.kept:
         ch = by_id[id(c)]
@@ -56,5 +75,5 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
         if ch.ref_id and key not in seen:
             seen.add(key)
             links.append({"kind": ch.kind, "ref_id": ch.ref_id,
-                          "title": ch.title or "", "score": round(float(c.score), 4)})
+                          "title": ch.title or "", "score": round(float(real[id(c)]), 4)})
     return prompt, links

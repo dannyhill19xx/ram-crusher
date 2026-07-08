@@ -35,6 +35,17 @@ def test_prompt_includes_system_and_question():
     assert "когда митап" in prompt
 
 
+def test_reranker_shrinks_to_top_n_and_reorders():
+    from service.rerank import Reranker
+    store = _store()
+    # fake cross-encoder: prefer the investment chunk regardless of BM25
+    rr = Reranker(lambda q, texts: [1.0 if "инвест" in t else 0.0 for t in texts])
+    # query lexically surfaces BOTH docs (резиденты->E1, инвестиции->P9); reranker then reorders
+    prompt, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                      budget_tokens=500, reranker=rr, rerank_top=1)
+    assert len(links) == 1 and links[0]["ref_id"] == "P9"   # reranker floated P9 to the single kept slot
+
+
 def test_empty_retrieval_yields_no_links_but_valid_prompt():
     store = _store()
     prompt, links = retrieve_and_pack(store, "квантовая хромодинамика кварков", domain=["D1"],
