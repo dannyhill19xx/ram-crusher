@@ -33,7 +33,10 @@ class RagConfig:
     pg_dsn: str = os.getenv("RAG_PG_DSN", "")
     threads: int = int(os.getenv("RAG_THREADS", "4"))          # decode (memory-bound): physical cores
     threads_batch: int = int(os.getenv("RAG_THREADS_BATCH", "4"))  # prefill (compute-bound)
-    prompt_lookup_tokens: int = int(os.getenv("RAG_PROMPT_LOOKUP", "10"))  # 0 disables; RAG-apt lossless
+    # Prompt-lookup (n-gram) decoding: lossless, but CPU gain is workload-dependent and
+    # measured SLOWER in one local test — default OFF; enable (e.g. 10) only if a VM
+    # measurement shows a decode win for your answer/context echo pattern.
+    prompt_lookup_tokens: int = int(os.getenv("RAG_PROMPT_LOOKUP", "0"))
     cache_threshold: float = float(os.getenv("RAG_CACHE_THRESHOLD", "0.95"))  # semantic answer cache
 
 

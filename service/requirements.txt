@@ -4,3 +4,5 @@ pydantic==2.*
 llama-cpp-python==0.3.*
 psycopg[binary]==3.*
 snowballstemmer==2.*
+flashrank==0.2.*          # NOW-2 cross-encoder reranker (ONNX INT8, CPU-fast)
+fastembed==0.4.*          # NOW-6 semantic answer cache embedder (ONNX, multilingual)
