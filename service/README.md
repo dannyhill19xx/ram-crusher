@@ -13,7 +13,10 @@ Anthropic chat: data stays in the club's perimeter, no per-token cost, answers w
 ## Implemented speedups ("NOW" block, see `docs/optimization/2026-07-08-atlanty-speedup-plan.md`)
 - **Native AVX-512 build** — `Dockerfile.rag` forces a from-source `llama-cpp-python` compile with
   Zen4 AVX-512/VNNI/BF16 and asserts `AVX512=1` (pip wheels are AVX2-only — up to ~10× prefill lost).
-- **Cross-encoder rerank → top-k** (`rerank.py`, FlashRank) — retrieve wide, keep few chunks ⇒ small prompt.
+- **Hybrid retrieval** (`rag.py` + `embed.py`, BM25 + dense fastembed, RRF k=60, `RAG_HYBRID=1`) —
+  dense recovers paraphrase/synonym hits BM25 misses (measured RU recall@3 0.75→1.00); shared
+  embedder with the cache; degrades to BM25-only if fastembed is absent.
+- **Cross-encoder rerank → top-k** (`rerank.py`, FlashRank multilingual) — retrieve wide, keep few chunks ⇒ small prompt.
 - **Hard small context budget** (`RAG_CONTEXT_TOKENS`) + Russian-stemmed BM25 ⇒ short, high-recall prompt.
 - **Semantic answer cache** (`cache.py`, fastembed) — repeats bypass retrieval+prefill+decode.
 - **Single-flight + warm model** (`app.py`/`entry.py`) — one generation at a time on 4 vCPU; no cold start.

@@ -19,7 +19,10 @@ web-verified) and our own self-critique. Legend: ✅ done in this pass · ⏭ de
 7. **Prompt filler/code-switch** → stronger "**only from context, no extrapolation, stop after the facts, always Russian**" prompt + abstain clause. **QUALITY + SAFETY.**
 
 ## Gaps DEFERRED (ranked) ⏭
-- **NEXT — Hybrid retrieval (BM25 + dense, RRF k=60)**: our single biggest remaining *quality* gap — we're lexical-only, which the field treats as half a retriever (dense recovers paraphrase/synonym misses BM25 drops). We already load `fastembed` for the cache, so add a dense index over the same chunks and RRF-fuse (keep BM25 weighted high for RU proper nouns/codes). Medium effort.
+- ✅ **DONE — Hybrid retrieval (BM25 + dense, RRF k=60)** (commit bd8a0eb). Shared fastembed
+  embedder (paraphrase-multilingual-MiniLM-L12-v2) for retriever + cache; `RAG_HYBRID` toggle;
+  graceful-degrades to BM25-only. **Measured (real embedder, RU): BM25-only recall@3 = 0.75
+  (misses the paraphrase 'за деньгами для развития бизнеса') → HYBRID = 1.00.**
 - **NEXT — Cache hardening**: add **TTL + index-version in the key + flush on reindex** (staleness bug: we reindex from a DB); a **Stage-2 binary LLM/NLI verifier** `J(query, cached_q, cached_answer)→APPROVE/REJECT` (temp 0) — the field's top false-hit defense (vCache/Asteria/Redis), which lets us *lower* the threshold to raise hit-rate safely; an **exact-match layer first** (normalize→exact) for zero-false-hit repeats.
 - **NEXT — RU-dense-tokenizer model (this is variant B, below)** — the single biggest combined speed+quality lever.
 - **LATER — Faithfulness post-check** (entailment/self-consistency) on the interactive path; per-entry **adaptive cache thresholds** (vCache `delta` error bound).
