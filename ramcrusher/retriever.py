@@ -112,8 +112,11 @@ def _norm(v):
 
 
 class EmbeddingRetriever(Retriever):
-    def __init__(self, embed_fn):
-        self.embed_fn = embed_fn
+    def __init__(self, embed_fn, query_embed_fn=None):
+        self.embed_fn = embed_fn                       # embeds PASSAGES (chunks) at index time
+        # asymmetric embedders (e.g. E5: "passage:"/"query:" prefixes) need a distinct query
+        # embedder; default to embed_fn for symmetric models (backward compatible).
+        self.query_embed_fn = query_embed_fn or embed_fn
         self._chunks = []
 
     def index(self, chunks):
@@ -121,7 +124,7 @@ class EmbeddingRetriever(Retriever):
         self._embs = [_norm(self.embed_fn(c.text)) for c in self._chunks]
 
     def scores(self, query):
-        q = _norm(self.embed_fn(query))
+        q = _norm(self.query_embed_fn(query))
         return [sum(a * b for a, b in zip(q, e)) for e in self._embs]
 
 

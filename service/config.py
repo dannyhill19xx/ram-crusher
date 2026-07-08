@@ -48,6 +48,10 @@ class RagConfig:
     # measurement shows a decode win for your answer/context echo pattern.
     prompt_lookup_tokens: int = int(os.getenv("RAG_PROMPT_LOOKUP", "0"))
     cache_threshold: float = float(os.getenv("RAG_CACHE_THRESHOLD", "0.95"))  # semantic answer cache
+    # Hybrid retrieval (BM25 + dense, RRF): dense recovers paraphrase/synonym hits BM25 misses.
+    hybrid: bool = os.getenv("RAG_HYBRID", "1") != "0"
+    embed_model: str = os.getenv("RAG_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
+    dense_weight: float = float(os.getenv("RAG_DENSE_WEIGHT", "0.7"))  # RRF weight; BM25 stays 1.0
 
 
 def make_budget(cfg: RagConfig) -> MemoryBudget:
