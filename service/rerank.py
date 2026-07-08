@@ -24,10 +24,12 @@ class Reranker:
         return [c for c, _ in self.rank(query, chunks)[:n]]
 
 
-def make_reranker(injected=None, model_name="ms-marco-MiniLM-L-12-v2"):
+def make_reranker(injected=None, model_name="ms-marco-MultiBERT-L-12"):
     """Return a Reranker. `injected` = a score_fn (tests / custom). Otherwise build a
-    FlashRank CPU reranker lazily. For Russian, prefer a multilingual model such as
-    'bge-reranker-v2-m3' (set via model_name) — validate on a Russian golden set."""
+    FlashRank CPU reranker lazily. Default is the MULTILINGUAL model (ms-marco-MultiBERT-L-12,
+    100+ langs, Apache-2.0, torch-free) — NOT the English-only MiniLM, which mis-scores
+    Russian query/chunk pairs (out-of-domain). For higher RU quality consider a torch/ONNX
+    'bge-reranker-v2-m3'. Validate on a Russian golden set."""
     if injected is not None:
         return Reranker(injected)
     from flashrank import Ranker, RerankRequest

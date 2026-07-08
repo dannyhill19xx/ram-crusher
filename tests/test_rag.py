@@ -46,6 +46,16 @@ def test_reranker_shrinks_to_top_n_and_reorders():
     assert len(links) == 1 and links[0]["ref_id"] == "P9"   # reranker floated P9 to the single kept slot
 
 
+def test_rerank_min_score_drops_weak_chunks_and_can_abstain():
+    from service.rerank import Reranker
+    store = _store()
+    # reranker scores everything low (0.1) -> a 0.5 threshold drops all -> empty context (abstain)
+    rr = Reranker(lambda q, texts: [0.1 for _ in texts])
+    prompt, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                      budget_tokens=500, reranker=rr, rerank_min_score=0.5)
+    assert links == []                                  # nothing survived the threshold
+
+
 def test_empty_retrieval_yields_no_links_but_valid_prompt():
     store = _store()
     prompt, links = retrieve_and_pack(store, "квантовая хромодинамика кварков", domain=["D1"],

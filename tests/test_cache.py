@@ -35,3 +35,13 @@ def test_eviction_bounds_memory():
     c = SemanticCache(_emb, threshold=0.9, max_entries=2)
     c.put("митап", "1", []); c.put("нетворкинг", "2", []); c.put("инвестиции", "3", [])
     assert len(c._entries) == 2                       # oldest evicted
+
+
+def test_scope_partitions_cache_no_cross_domain_false_hit():
+    c = SemanticCache(_emb, threshold=0.9)
+    c.put("когда митап", "ответ для D1", [], scope="D1")
+    # same query text, different scope -> MISS (never serve a D1 answer to a D2 query)
+    assert c.get("когда митап", scope="D2") is None
+    # same scope -> hit
+    hit = c.get("когда митап", scope="D1")
+    assert hit is not None and hit[0] == "ответ для D1"

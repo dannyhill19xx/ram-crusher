@@ -24,12 +24,15 @@ class RagConfig:
     model_path: str = os.getenv("RAG_MODEL_PATH", "models/qwen2.5-7b-instruct-q4_k_m.gguf")
     # RAM the sidecar is allowed to use (must match the container mem_limit).
     ram_budget_bytes: int = int(float(os.getenv("RAG_RAM_BUDGET_GB", "8")) * GB)
-    # SMALL RAG context => fast TTFT on CPU (spec §9). This is the effective window cap.
-    rag_context_tokens: int = int(os.getenv("RAG_CONTEXT_TOKENS", "1024"))
+    # RAG context budget: small => fast TTFT, but too small clips chunks and starves grounding
+    # (2026 repos send 3-8 full chunks). ~448 balances TTFT vs faithfulness on this box.
+    rag_context_tokens: int = int(os.getenv("RAG_CONTEXT_TOKENS", "448"))
     n_ctx: int = int(os.getenv("RAG_N_CTX", "2048"))          # llama.cpp KV cap (bounds RAM)
     max_tokens: int = int(os.getenv("RAG_MAX_TOKENS", "384"))  # bound decode time
     retrieve_k: int = int(os.getenv("RAG_RETRIEVE_K", "20"))   # retrieve wide, rerank cuts down
-    rerank_top: int = int(os.getenv("RAG_RERANK_TOP", "4"))    # keep few chunks -> small prompt
+    rerank_top: int = int(os.getenv("RAG_RERANK_TOP", "5"))    # keep few chunks -> small prompt
+    # drop reranked chunks below this cross-encoder score (None=off; tune on a RU golden set).
+    rerank_min_score: float = (lambda v: float(v) if v else None)(os.getenv("RAG_RERANK_MIN_SCORE", ""))
     pg_dsn: str = os.getenv("RAG_PG_DSN", "")
     threads: int = int(os.getenv("RAG_THREADS", "4"))          # decode (memory-bound): physical cores
     threads_batch: int = int(os.getenv("RAG_THREADS_BATCH", "4"))  # prefill (compute-bound)

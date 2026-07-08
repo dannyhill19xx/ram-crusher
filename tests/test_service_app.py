@@ -78,7 +78,7 @@ def test_cache_miss_then_populates():
     events = _parse_sse(client.post("/chat", json={"question": "когда митап и кто спикер",
                                                    "domain": ["D1"]}).text)
     assert any(e["event"] == "done" and e["data"]["cached"] is False for e in events)
-    hit = cache.get("когда митап спикер")            # near-identical query now hits
+    hit = cache.get("когда митап спикер", scope="D1")   # cached under the D1 scope
     assert hit is not None and "из" in hit[0]
 
 
