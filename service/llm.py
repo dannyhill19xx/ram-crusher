@@ -24,8 +24,11 @@ def make_stream_fn(injected=None, cfg=None):
     # answer often echoes retrieved Russian text (spec NOW-5). 0 disables.
     draft = None
     if getattr(cfg, "prompt_lookup_tokens", 0):
-        from llama_cpp.llama_speculative import LlamaPromptLookupDecoding
-        draft = LlamaPromptLookupDecoding(num_pred_tokens=cfg.prompt_lookup_tokens)
+        try:
+            from llama_cpp.llama_speculative import LlamaPromptLookupDecoding
+            draft = LlamaPromptLookupDecoding(num_pred_tokens=cfg.prompt_lookup_tokens)
+        except Exception as ex:                       # degrade to plain decode, don't crash
+            print(f"[rag] prompt-lookup unavailable, plain decode: {ex}", flush=True)
     llm = Llama(model_path=cfg.model_path, n_ctx=cfg.n_ctx, n_threads=cfg.threads,
                 n_threads_batch=getattr(cfg, "threads_batch", cfg.threads),
                 draft_model=draft, logits_all=False, verbose=False)
