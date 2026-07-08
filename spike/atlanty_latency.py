@@ -15,6 +15,7 @@ LLAMA_CLI = sys.argv[1] if len(sys.argv) > 1 else "C:/Users/kandr/lc/build/bin/l
 MODELS = {
     "7b": "models/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
     "3b": "models/qwen2.5-3b-instruct-q4_k_m.gguf",
+    "ruadapt-4b": "models/ruadapt-qwen3-4b/Q4_K_M.gguf",   # variant B: RU-dense tokenizer
 }
 PROMPT_TOKENS = 1024          # a realistic small RAG context
 
