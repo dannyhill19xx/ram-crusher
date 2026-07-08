@@ -19,11 +19,22 @@ def make_stream_fn(injected=None, cfg=None):
     if injected is not None:
         return injected
     from llama_cpp import Llama
+    # Prompt-lookup (n-gram) decoding: drafts spans directly from the prompt with no extra
+    # model and no RAM — lossless (exact verification) and well-suited to RAG, where the
+    # answer often echoes retrieved Russian text (spec NOW-5). 0 disables.
+    draft = None
+    if getattr(cfg, "prompt_lookup_tokens", 0):
+        from llama_cpp.llama_speculative import LlamaPromptLookupDecoding
+        draft = LlamaPromptLookupDecoding(num_pred_tokens=cfg.prompt_lookup_tokens)
     llm = Llama(model_path=cfg.model_path, n_ctx=cfg.n_ctx, n_threads=cfg.threads,
-                logits_all=False, verbose=False)
+                n_threads_batch=getattr(cfg, "threads_batch", cfg.threads),
+                draft_model=draft, logits_all=False, verbose=False)
+    # Tight stops: Qwen chat markers + role turns that otherwise let a small model ramble
+    # past the answer or code-switch (we observed 7B drifting to Chinese).
+    stops = ["<|im_end|>", "<|im_start|>", "</s>", "\nВопрос:", "\nuser", "\nassistant", "\nQuestion:"]
 
     def _fn(prompt, max_tokens):
-        for chunk in llm(prompt, max_tokens=max_tokens, temperature=0.3, top_p=0.9,
-                         stream=True, stop=["</s>", "<|im_end|>"]):
+        for chunk in llm(prompt, max_tokens=max_tokens, temperature=0.2, top_p=0.9,
+                         repeat_penalty=1.1, stream=True, stop=stops):
             yield chunk["choices"][0]["text"]
     return _fn

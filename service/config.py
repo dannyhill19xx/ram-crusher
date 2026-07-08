@@ -28,9 +28,13 @@ class RagConfig:
     rag_context_tokens: int = int(os.getenv("RAG_CONTEXT_TOKENS", "1024"))
     n_ctx: int = int(os.getenv("RAG_N_CTX", "2048"))          # llama.cpp KV cap (bounds RAM)
     max_tokens: int = int(os.getenv("RAG_MAX_TOKENS", "384"))  # bound decode time
-    retrieve_k: int = int(os.getenv("RAG_RETRIEVE_K", "8"))
+    retrieve_k: int = int(os.getenv("RAG_RETRIEVE_K", "20"))   # retrieve wide, rerank cuts down
+    rerank_top: int = int(os.getenv("RAG_RERANK_TOP", "4"))    # keep few chunks -> small prompt
     pg_dsn: str = os.getenv("RAG_PG_DSN", "")
-    threads: int = int(os.getenv("RAG_THREADS", "4"))
+    threads: int = int(os.getenv("RAG_THREADS", "4"))          # decode (memory-bound): physical cores
+    threads_batch: int = int(os.getenv("RAG_THREADS_BATCH", "4"))  # prefill (compute-bound)
+    prompt_lookup_tokens: int = int(os.getenv("RAG_PROMPT_LOOKUP", "10"))  # 0 disables; RAG-apt lossless
+    cache_threshold: float = float(os.getenv("RAG_CACHE_THRESHOLD", "0.95"))  # semantic answer cache
 
 
 def make_budget(cfg: RagConfig) -> MemoryBudget:
