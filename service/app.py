@@ -30,7 +30,7 @@ def _sse(event, data):
 
 
 def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=None,
-               reranker=None, cache=None):
+               reranker=None, cache=None, embed_fns=None):
     cfg = cfg or RagConfig()
     app = FastAPI(title="Atlanty RAG sidecar")
     state = {"store": store, "streamer": Streamer(stream_fn) if stream_fn else None,
@@ -48,7 +48,8 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
     @app.post("/reindex")
     def reindex():
         rows = (row_provider or (lambda: {}))()
-        state["store"] = build_index(build_docs(rows))
+        state["store"] = build_index(build_docs(rows), embed_fns=embed_fns,
+                                     dense_weight=cfg.dense_weight)
         return {"status": "ok", "chunks": len(state["store"])}
 
     @app.post("/chat")

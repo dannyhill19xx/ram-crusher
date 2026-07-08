@@ -3,7 +3,7 @@ KnapsackPolicy pack under a SMALL budget (fast TTFT) -> assemble prompt + links.
 Reuses ramcrusher components (store/retriever/policy/window); NOT Engine.answer
 (which is non-streaming). v1 is BM25-only (dense/embeddings deferred to save RAM)."""
 from ramcrusher.store import ContextStore
-from ramcrusher.retriever import BM25Retriever, make_stemmer
+from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
 from ramcrusher.window import assemble
 
@@ -19,10 +19,21 @@ _WORDS = lambda s: len(s.split())          # word-count token proxy (llama.cpp e
 _policy = KnapsackPolicy()
 
 
-def build_index(docs, chunk_tokens=256, overlap=32) -> ContextStore:
-    # Russian-stemmed BM25: collapses inflected forms so exact-match BM25 has recall on RU.
-    store = ContextStore(chunk_tokens=chunk_tokens, overlap=overlap,
-                         retriever=BM25Retriever(stemmer=make_stemmer()))
+def build_index(docs, chunk_tokens=256, overlap=32, embed_fns=None,
+                dense_weight=0.7, sparse_weight=1.0) -> ContextStore:
+    """BM25 (Russian-stemmed) index by default. If `embed_fns=(doc_embed, query_embed)` is
+    given, build a HYBRID retriever (BM25 + dense) fused with RRF (k0=60) — dense recovers
+    paraphrase/synonym hits BM25 misses; BM25 keeps the edge on RU proper nouns/codes (hence
+    sparse_weight >= dense_weight). The query-adaptive gate skips a component with no signal."""
+    bm25 = BM25Retriever(stemmer=make_stemmer())
+    if embed_fns is not None:
+        doc_embed, query_embed = embed_fns
+        dense = EmbeddingRetriever(embed_fn=doc_embed, query_embed_fn=query_embed)
+        retriever = HybridRetriever([(bm25, sparse_weight), (dense, dense_weight)],
+                                    fusion="rrf", k0=60, adaptive=True)
+    else:
+        retriever = bm25
+    store = ContextStore(chunk_tokens=chunk_tokens, overlap=overlap, retriever=retriever)
     store.ingest_docs(docs)
     return store
 

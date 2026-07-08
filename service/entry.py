@@ -1,7 +1,7 @@
 """Production ASGI entry: build the index from Postgres, wire the real llama.cpp streamer,
-reranker and semantic cache, and WARM the model. Served by uvicorn (see Dockerfile.rag).
-All tunables via RAG_* env (service/config.py). Optional components (reranker/cache)
-degrade gracefully to None if their libs are unavailable."""
+reranker, hybrid dense embedder and semantic cache, and WARM the model. Served by uvicorn
+(see Dockerfile.rag). All tunables via RAG_* env (service/config.py). Optional components
+(reranker / dense embedder / cache) degrade gracefully to None if their libs are unavailable."""
 from service.app import create_app
 from service.config import RagConfig
 from service.etl import build_docs, postgres_rows
@@ -9,6 +9,7 @@ from service.llm import make_stream_fn
 from service.rag import build_index
 from service.rerank import make_reranker
 from service.cache import make_cache
+from service.embed import make_embedder
 
 _cfg = RagConfig()
 
@@ -21,8 +22,13 @@ def _try(factory, label):
         return None
 
 
+# ONE shared embedder for hybrid dense retrieval + the semantic cache (saves RAM).
+_embed = _try(lambda: make_embedder(_cfg.embed_model), "embedder") if _cfg.hybrid else None
+_doc_embed, _query_embed = _embed if _embed else (None, None)
+_embed_fns = (_doc_embed, _query_embed) if _doc_embed else None
+
 _rows = postgres_rows(_cfg.pg_dsn) if _cfg.pg_dsn else {}
-_store = build_index(build_docs(_rows))
+_store = build_index(build_docs(_rows), embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
 _stream = make_stream_fn(cfg=_cfg)
 
 # Warm: fault in the mmap'd weights + stabilize kernel selection so the FIRST real request
@@ -30,9 +36,12 @@ _stream = make_stream_fn(cfg=_cfg)
 for _ in _stream("Разогрев модели.", 4):
     pass
 
+# Cache reuses the shared query embedder if available (else builds its own).
+_cache = _try(lambda: make_cache(injected=_query_embed, threshold=_cfg.cache_threshold)
+              if _query_embed else make_cache(threshold=_cfg.cache_threshold), "semantic cache")
+
 app = create_app(
     store=_store, stream_fn=_stream, cfg=_cfg,
     row_provider=(lambda: postgres_rows(_cfg.pg_dsn)) if _cfg.pg_dsn else None,
-    reranker=_try(make_reranker, "reranker"),
-    cache=_try(lambda: make_cache(threshold=_cfg.cache_threshold), "semantic cache"),
+    reranker=_try(make_reranker, "reranker"), cache=_cache, embed_fns=_embed_fns,
 )
