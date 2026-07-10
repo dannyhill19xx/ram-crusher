@@ -25,6 +25,13 @@ Anthropic chat: data stays in the club's perimeter, no per-token cost, answers w
 - **Prompt-lookup decoding** — wired but **default OFF** (`RAG_PROMPT_LOOKUP=0`): lossless, but measured
   slower on this CPU in one test; enable + measure on the VM if the answer echoes context enough.
 
+## Generation backend (swappable, `RAG_LLM_BACKEND`)
+- `inproc` (default) — `llama-cpp-python` in-process.
+- `llama-server` — HTTP to a native llama.cpp server (`RAG_LLM_URL`); model isolated in a separate
+  C++ process, native prompt-cache/slots; Python stays lean (measured **40 MB** client vs **3.4 GB**
+  server for 3B-Q4). Same engine ⇒ same tok/s (see `docs/optimization/2026-07-10-server-backend-prototype.md`).
+- `ollama` — HTTP to Ollama (Go) `/api/generate` (`RAG_OLLAMA_MODEL`). Same ggml engine.
+
 ## Config (env, see `service/config.py`)
 `RAG_MODEL=qwen2.5-3b|qwen2.5-7b` · `RAG_MODEL_PATH=…gguf` · `RAG_PG_DSN=postgres://…` ·
 `RAG_RAM_BUDGET_GB=8` (match the container mem_limit) · `RAG_CONTEXT_TOKENS=256` (small ⇒ fast TTFT) ·
