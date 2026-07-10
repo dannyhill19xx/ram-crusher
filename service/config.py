@@ -52,6 +52,11 @@ class RagConfig:
     hybrid: bool = os.getenv("RAG_HYBRID", "1") != "0"
     embed_model: str = os.getenv("RAG_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     dense_weight: float = float(os.getenv("RAG_DENSE_WEIGHT", "0.7"))  # RRF weight; BM25 stays 1.0
+    # Generation backend: inproc (llama-cpp-python) | llama-server (native C++) | ollama (Go).
+    # Same engine => same tok/s; server backends isolate the model in a separate process.
+    llm_backend: str = os.getenv("RAG_LLM_BACKEND", "inproc")
+    llm_url: str = os.getenv("RAG_LLM_URL", "http://127.0.0.1:8080")
+    ollama_model: str = os.getenv("RAG_OLLAMA_MODEL", "qwen2.5:3b")
 
 
 def make_budget(cfg: RagConfig) -> MemoryBudget:
