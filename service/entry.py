@@ -27,7 +27,9 @@ _embed = _try(lambda: make_embedder(_cfg.embed_model), "embedder") if _cfg.hybri
 _doc_embed, _query_embed = _embed if _embed else (None, None)
 _embed_fns = (_doc_embed, _query_embed) if _doc_embed else None
 
-_rows = postgres_rows(_cfg.pg_dsn) if _cfg.pg_dsn else {}
+# Degrade to an empty index if Postgres is unreachable at boot (container stays up; /reindex
+# repopulates once the DB is back) — never crash-loop the sidecar on a transient DB hiccup.
+_rows = (_try(lambda: postgres_rows(_cfg.pg_dsn), "postgres index") if _cfg.pg_dsn else {}) or {}
 _store = build_index(build_docs(_rows), embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
 _stream = make_stream_fn(cfg=_cfg)
 
