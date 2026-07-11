@@ -23,15 +23,36 @@ resident-all (dense) baseline is *physically impossible* here (OOM on a swap-0 b
 first time the residency property was shown at **true >physical-RAM** (prior spikes ran 1–3 GB
 < RAM and only showed page-cache boundedness).
 
+**REAL-MODEL follow-up (2026-07-10, `spike/over_ram_real_model.py` + `over_ram_ceiling.py`):**
+the capacity mechanism now also holds on a **real Qwen2.5-3B**, measured by *commit charge*
+(PrivateUsage — the bytes that must be RAM-backed on swap=0; file-mapped pages are not):
+
+| config (`-c 32768`, real needle) | peak commit | needle | decode |
+|---|---|---|---|
+| DENSE (KV in committed RAM) | **3.95 GB** | ✓ 91473 | 10.1 t/s |
+| DISK-BACKED KV (`RC_KV_DISK`, file-mapped) + sparse+evict | **2.76 GB** | ✓ 91473 | 2.6 t/s |
+
+The 1.19 GB gap = the KV, kept **off the commit charge** (physically on NVMe). And the "break",
+**demonstrated**: under a **3.4 GB Win32 Job-Object commit ceiling**, **DENSE is OOM-killed**
+(exit `0xC0000005`, no answer) while **DISK-BACKED survives and serves the needle**. Same model,
+same context, same ceiling → dense dies, disk-backed lives. Surviving the ceiling means the
+file-backed working set was forced under it by OS reclaim → the **RSS-under-pressure bound holds
+too** (sidesteps the flaky Windows `VirtualUnlock`).
+
 **What is STILL open (honest):**
-- This is a **synthetic** KV — it proves the *memory-management mechanism*, not a real model's
-  run. Selection **quality** was validated separately at small scale on real Qwen (SPIKE 9/11).
-- The **make-or-break proof does NOT exist**: a *real model, interactive latency, at >RAM, no
-  swap, vs dense llama.cpp*. CPU prefill of >100k tokens is O(n²) ≈ hours, so this needs a GPU/
-  Linux box or a large-KV regime we don't have. The native kernel is still **scalar/single-thread**
-  → no wall-clock win yet.
-- **Verdict:** the residency mechanism works and is measured >RAM; the *interactive-and-cheap-at->RAM*
-  headline remains **projected, not proven**.
+- The one **unwon** piece is *interactive latency*: disk-backed decode was **2.6 t/s** (vs dense
+  10.1) — it *survives*, but slowly. "Interactive AND cheap at >RAM" is not proven; the cost is the
+  **scalar/single-thread kernel + disk faulting** (a SIMD-multithreaded kernel + smarter prefetch,
+  or accepting batch/async, is the path).
+- A *true >physical-RAM* real run (not a ceiling below physical) still needs feasible prefill; CPU
+  O(n²) prefill of >100k tokens ≈ hours (needs a GPU/Linux box). The commit-ceiling is a faithful
+  proxy for the swap=0 OOM condition.
+- Selection **quality** validated separately at small scale on real Qwen (SPIKE 9/11); the synthetic
+  21 GB run + these real-model runs together isolate the systems claim.
+- **Verdict:** capacity + no-OOM-survival + correctness are now **demonstrated on a real model at a
+  RAM ceiling**; only the *interactive-latency* half of "interactive-and-cheap-at->RAM" remains
+  unwon (scalar kernel). That is exactly why native-KV is rescoped as a **fast-follower engine**, not
+  novel research (Gap 3).
 
 ---
 
