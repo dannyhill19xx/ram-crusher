@@ -33,9 +33,13 @@ def _doc(kind, ref_id, title, parts, domain_id, community=None):
             "title": str(title), "text": text}
 
 
-def build_docs(rows):
+def build_docs(rows, context_fn=None):
     """rows: {departments, events, posts, comments: [dict,...]} -> [doc,...].
-    Applies the public-only gates: events Status==Published, posts/comments deleted_at is None."""
+    Applies the public-only gates: events Status==Published, posts/comments deleted_at is None.
+
+    The always-on template anchor (kind + КВК name + date) is our sovereign 'Contextual Retrieval'.
+    `context_fn(doc) -> str` is an optional LLM-based extra: it prepends a situating sentence to each
+    chunk's text — worthwhile when LONG posts get split into fragments; marginal for atomic entities."""
     docs = []
     # community-id -> name, to situate event/post/comment chunks with their КВК (contextual chunk).
     dept_names = {str(d["id"]): d.get("name") for d in rows.get("departments", []) if d.get("id")}
@@ -72,6 +76,14 @@ def build_docs(rows):
         if doc:
             docs.append(doc)
     # messages / user_profiles / users are intentionally NOT handled -> never indexed.
+    if context_fn is not None:                        # optional LLM situating context (Lever 3)
+        for d in docs:
+            try:
+                ctx = (context_fn(d) or "").strip()
+                if ctx:
+                    d["text"] = f"{ctx} {d['text']}"
+            except Exception:
+                pass                                 # never let context-gen break ingest
     return docs
 
 
