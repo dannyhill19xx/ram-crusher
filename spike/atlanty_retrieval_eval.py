@@ -42,6 +42,11 @@ GOLD = [
     ("расскажи про сообщество маркетинга", {"D1"}),                  # community
     ("когда митап по нетворкингу", {"E1"}),                          # specific
     ("как найти инвестора для стартапа", {"P2"}),                    # paraphrase topic
+    # harder, more semantic (less lexical overlap) — headroom to measure the embedder:
+    ("где в клубе обсуждают деньги и капитал", {"D2", "P2", "E3"}),   # finance topic, no "финансы"
+    ("мастер-класс про инвестиции", {"E3"}),                         # venture rounds == investments
+    ("клуб для развития полезных связей", {"D3"}),                    # netcorking community, paraphrase
+    ("что нового у маркетологов", {"P1", "D1"}),                      # marketing news
 ]
 
 
