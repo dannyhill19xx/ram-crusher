@@ -1,6 +1,40 @@
 from service.etl import build_docs, PUBLIC_KINDS, PUBLIC_QUERIES
 
 
+def test_event_docs_carry_category_anchor_and_date():
+    # Lexical gap: an event doc says "Митап по нетворкингу" but a user asks "какие мероприятия".
+    # ETL must add a category anchor (мероприятие/событие) so lexical retrieval reaches it, and
+    # carry the date for "когда" queries.
+    from service.rag import build_index
+    docs = build_docs({"events": [
+        {"id": "E1", "title": "Митап по нетворкингу", "description": "встреча резидентов",
+         "community_id": "D1", "status": "published", "start_at": "2026-08-01 19:00"}]})
+    assert any("мероприят" in d["text"].lower() for d in docs)      # category anchor present
+    assert any("2026-08-01" in d["text"] for d in docs)             # date carried
+    store = build_index(docs, chunk_tokens=80, overlap=8)
+    hits = store.retrieve_scored("какие ближайшие мероприятия клуба", k=1)
+    assert hits and hits[0][0].ref_id == "E1"                       # flagship query now reaches it
+
+
+def test_category_query_ranks_event_first_not_community():
+    # Exact VM finding: an event titled "Летучка" has NO category word, while a community's
+    # constitution mentions "мероприятия" — so "какие мероприятия" pulled the COMMUNITY and the
+    # event abstained/ranked below. The ETL anchor makes the event reachable, and the event-intent
+    # boost floats it to the top -> the flagship query returns the event first (no regress vs the
+    # old rule-based GetUpcomingForGptAsync).
+    from service.rag import build_index, retrieve_and_pack
+    rows = {
+        "departments": [{"id": "D1", "name": "КВК Нетворкинг",
+                         "constitution": "Мы регулярно проводим встречи и мероприятия для роста."}],
+        "events": [{"id": "E1", "title": "Летучка по продажам", "description": "разбор кейсов",
+                    "community_id": "D1", "status": "published", "start_at": "2026-08-05 18:00"}],
+    }
+    store = build_index(build_docs(rows), chunk_tokens=80, overlap=8)
+    _, links = retrieve_and_pack(store, "какие ближайшие мероприятия", domain=[],
+                                 fresh=False, budget_tokens=300)
+    assert links and links[0]["kind"] == "event" and links[0]["ref_id"] == "E1"
+
+
 def test_etl_queries_use_real_mp_core_api_table_names_and_status():
     # Regression for the VM smoke-test bugs: the mp-core-api schema uses table `post`
     # (singular, EF ToTable("post")) and stores Event.Status LOWERCASE ('published').

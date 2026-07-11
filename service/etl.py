@@ -7,10 +7,25 @@ tests lock it. The production DB provider is `postgres_rows`; unit tests inject 
 PUBLIC_KINDS = frozenset({"community", "event", "post", "comment"})
 
 
+# Category anchor prepended to each doc's text. Bridges the LEXICAL GAP: an event's text is
+# "Митап по нетворкингу" / "летучка" (no category word), so a category query like "какие
+# мероприятия" would miss it and BM25 pulls communities instead. The lead-in injects the natural
+# query terms ("мероприятие"/"событие") so lexical retrieval reaches the right kind.
+_KIND_LEAD = {
+    "community": "Сообщество клуба (КВК)",
+    "event": "Мероприятие клуба (событие)",
+    "post": "Публикация в клубе (пост)",
+    "comment": "Комментарий",
+}
+
+
 def _doc(kind, ref_id, title, parts, domain_id):
-    text = " ".join(p for p in parts if p and str(p).strip()).strip()
+    text = " ".join(str(p) for p in parts if p and str(p).strip()).strip()
     if not text or not title:
         return None
+    lead = _KIND_LEAD.get(kind)
+    if lead:
+        text = f"{lead}: {text}"
     return {"kind": kind, "ref_id": str(ref_id), "domain_id": str(domain_id) if domain_id else "",
             "title": str(title), "text": text}
 
@@ -28,8 +43,10 @@ def build_docs(rows):
     for e in rows.get("events", []):
         if str(e.get("status", "")).lower() != "published":
             continue
+        when = e.get("start_at")
         doc = _doc("event", e["id"], e.get("title"),
-                   [e.get("title"), e.get("short_description"), e.get("description"),
+                   [e.get("title"), (f"Дата: {when}." if when else None),
+                    e.get("short_description"), e.get("description"),
                     e.get("target_audience"), e.get("speaker_name")], e.get("community_id"))
         if doc:
             docs.append(doc)
@@ -58,7 +75,7 @@ def build_docs(rows):
 PUBLIC_QUERIES = {
     "departments": "SELECT id, name, subtitle, description, constitution FROM departments",
     "events": ("SELECT id, title, short_description, description, target_audience, "
-               "speaker_name, community_id, status FROM events WHERE status = 'published'"),
+               "speaker_name, community_id, status, start_at FROM events WHERE status = 'published'"),
     "posts": ("SELECT id, title, text, markdown, community_id, deleted_at, published_at "
               "FROM post WHERE deleted_at IS NULL AND published_at IS NOT NULL"),
     "comments": ("SELECT c.id, c.body, c.post_id, p.community_id, c.deleted_at "
