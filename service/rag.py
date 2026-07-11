@@ -2,9 +2,17 @@
 KnapsackPolicy pack under a SMALL budget (fast TTFT) -> assemble prompt + links.
 Reuses ramcrusher components (store/retriever/policy/window); NOT Engine.answer
 (which is non-streaming). v1 is BM25-only (dense/embeddings deferred to save RAM)."""
+import re
+
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
+
+# Event-category / temporal intent. For "какие мероприятия / афиша / что предстоит" the user
+# wants EVENTS, but a community's constitution often out-scores an event on the word "мероприятия"
+# (VM finding). When this fires we float kind=event chunks to the top so the flagship query
+# doesn't return a community (and doesn't abstain).
+_EVENT_INTENT = re.compile(r"мероприят|событи|афиш|анонс|предстоящ|куда\s+(сходить|пойти)", re.I)
 
 SYSTEM_PROMPT = (
     "Ты — Atlanty GPT, комьюнити-менеджер бизнес-клуба «Атланты». "
@@ -61,13 +69,19 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
             continue
         surviving.append((chunk, sc))
 
+    # For an event-intent query, prefer events over equally/near-relevant communities.
+    prefer_events = bool(_EVENT_INTENT.search(question or ""))
+    _order = (lambda p: ((p[0].kind == "event") if prefer_events else False, p[1]))
+
     if reranker is not None and surviving:            # cross-encoder rerank -> threshold -> top few
         ranked = reranker.rank(question, [ch for ch, _ in surviving])
-        if rerank_min_score is not None:
+        if rerank_min_score is not None:              # abstain gate uses TRUE relevance, not the boost
             ranked = [(ch, s) for ch, s in ranked if s >= rerank_min_score]
+        if prefer_events:                             # events-first among the survivors, then by score
+            ranked = sorted(ranked, key=_order, reverse=True)
         picked = ranked[:rerank_top]
-    else:                                             # no reranker: BM25 order, still cap
-        surviving.sort(key=lambda p: p[1], reverse=True)
+    else:                                             # no reranker: BM25 order (+ events-first), cap
+        surviving.sort(key=_order, reverse=True)
         picked = surviving[:rerank_top]
 
     # Pack under budget. Use a positive rank-descending score (robust to negative
