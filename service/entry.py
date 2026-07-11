@@ -35,7 +35,7 @@ _stream = make_stream_fn(cfg=_cfg)
 
 # Warm: fault in the mmap'd weights + stabilize kernel selection so the FIRST real request
 # is not cold (spec NOW-3). Cheap and one-time.
-for _ in _stream("Разогрев модели.", 4):
+for _ in _stream("Разогрев модели.", "", "Разогрев.", 4):
     pass
 
 # Cache reuses the shared query embedder if available (else builds its own).
@@ -45,5 +45,6 @@ _cache = _try(lambda: make_cache(injected=_query_embed, threshold=_cfg.cache_thr
 app = create_app(
     store=_store, stream_fn=_stream, cfg=_cfg,
     row_provider=(lambda: postgres_rows(_cfg.pg_dsn)) if _cfg.pg_dsn else None,
-    reranker=_try(make_reranker, "reranker"), cache=_cache, embed_fns=_embed_fns,
+    reranker=(_try(make_reranker, "reranker") if _cfg.rerank_enabled else None),
+    cache=_cache, embed_fns=_embed_fns,
 )

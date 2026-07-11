@@ -40,6 +40,11 @@ class RagConfig:
     rerank_top: int = int(os.getenv("RAG_RERANK_TOP", "5"))    # keep few chunks -> small prompt
     # drop reranked chunks below this cross-encoder score (None=off; tune on a RU golden set).
     rerank_min_score: float = (lambda v: float(v) if v else None)(os.getenv("RAG_RERANK_MIN_SCORE", ""))
+    # Cross-encoder rerank is OFF by default: measured (spike/atlanty_retrieval_eval.py) the
+    # off-the-shelf multilingual FlashRank reranker HURTS Russian (recall@3 1.00 -> 0.67), demoting
+    # correct hits. Hybrid (BM25+dense RRF) alone ranks better. Enable only with a validated RU
+    # reranker (e.g. bge-reranker-v2-m3).
+    rerank_enabled: bool = os.getenv("RAG_RERANK", "0") != "0"
     pg_dsn: str = os.getenv("RAG_PG_DSN", "")
     threads: int = int(os.getenv("RAG_THREADS", "4"))
     # Chat template for the instruct model. "chatml" is correct for Qwen/RuadaptQwen3 (fixes the
