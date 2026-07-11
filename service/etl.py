@@ -19,13 +19,16 @@ _KIND_LEAD = {
 }
 
 
-def _doc(kind, ref_id, title, parts, domain_id):
+def _doc(kind, ref_id, title, parts, domain_id, community=None):
     text = " ".join(str(p) for p in parts if p and str(p).strip()).strip()
     if not text or not title:
         return None
+    # Contextual chunk (sovereign 'Contextual Retrieval'): situate the chunk with its kind AND its
+    # community name, so a topic-in-community query ("мероприятия про финансы") reaches an event
+    # whose own text lacks the topic word but whose КВК carries it.
     lead = _KIND_LEAD.get(kind)
     if lead:
-        text = f"{lead}: {text}"
+        text = f"{lead} в сообществе «{community}»: {text}" if community else f"{lead}: {text}"
     return {"kind": kind, "ref_id": str(ref_id), "domain_id": str(domain_id) if domain_id else "",
             "title": str(title), "text": text}
 
@@ -34,6 +37,8 @@ def build_docs(rows):
     """rows: {departments, events, posts, comments: [dict,...]} -> [doc,...].
     Applies the public-only gates: events Status==Published, posts/comments deleted_at is None."""
     docs = []
+    # community-id -> name, to situate event/post/comment chunks with their КВК (contextual chunk).
+    dept_names = {str(d["id"]): d.get("name") for d in rows.get("departments", []) if d.get("id")}
     for d in rows.get("departments", []):
         doc = _doc("community", d["id"], d.get("name"),
                    [d.get("name"), d.get("subtitle"), d.get("description"), d.get("constitution")],
@@ -47,20 +52,23 @@ def build_docs(rows):
         doc = _doc("event", e["id"], e.get("title"),
                    [e.get("title"), (f"Дата: {when}." if when else None),
                     e.get("short_description"), e.get("description"),
-                    e.get("target_audience"), e.get("speaker_name")], e.get("community_id"))
+                    e.get("target_audience"), e.get("speaker_name")], e.get("community_id"),
+                   community=dept_names.get(str(e.get("community_id"))))
         if doc:
             docs.append(doc)
     for p in rows.get("posts", []):
         if p.get("deleted_at") is not None:
             continue
         doc = _doc("post", p["id"], p.get("title") or "Пост",
-                   [p.get("title"), p.get("text") or p.get("markdown")], p.get("community_id"))
+                   [p.get("title"), p.get("text") or p.get("markdown")], p.get("community_id"),
+                   community=dept_names.get(str(p.get("community_id"))))
         if doc:
             docs.append(doc)
     for c in rows.get("comments", []):
         if c.get("deleted_at") is not None:
             continue
-        doc = _doc("comment", c["id"], "Комментарий", [c.get("body")], c.get("community_id"))
+        doc = _doc("comment", c["id"], "Комментарий", [c.get("body")], c.get("community_id"),
+                   community=dept_names.get(str(c.get("community_id"))))
         if doc:
             docs.append(doc)
     # messages / user_profiles / users are intentionally NOT handled -> never indexed.
