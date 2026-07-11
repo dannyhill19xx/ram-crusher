@@ -49,7 +49,7 @@ def main():
 
         # stream + time
         t0 = time.time(); first = None; parts = []
-        for delta in stream_fn(PROMPT, 96):
+        for delta in stream_fn("Ты — ассистент клуба «Атланты».", "", PROMPT, 96):
             if first is None:
                 first = time.time()
             parts.append(delta)

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from service.config import RagConfig
 from service.llm import Streamer
-from service.rag import retrieve_and_pack, build_index
+from service.rag import SYSTEM_PROMPT, retrieve_and_pack, build_index
 from service.etl import build_docs
 
 
@@ -71,13 +71,14 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
             # 2) miss -> serialize generation (single-flight) so only one prefill/decode runs.
             try:
                 with gen_lock:
-                    prompt, links = retrieve_and_pack(
+                    context, links = retrieve_and_pack(
                         state["store"], req.question, req.domain, req.fresh,
                         cfg.rag_context_tokens, reranker=state["reranker"],
                         retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top,
                         rerank_min_score=cfg.rerank_min_score)
                     parts = []
-                    for delta in state["streamer"].stream(prompt, req.max_tokens or cfg.max_tokens):
+                    for delta in state["streamer"].stream(
+                            SYSTEM_PROMPT, context, req.question, req.max_tokens or cfg.max_tokens):
                         parts.append(delta)
                         yield _sse("token", {"delta": delta})
                     yield _sse("done", {"links": links, "cached": False})

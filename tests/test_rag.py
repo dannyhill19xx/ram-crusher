@@ -14,10 +14,10 @@ def _store():
 
 def test_domain_filter_restricts_candidates():
     store = _store()
-    prompt, links = retrieve_and_pack(store, "инвестиции раунды", domain=["D2"],
-                                      fresh=False, budget_tokens=200)
+    context, links = retrieve_and_pack(store, "инвестиции раунды", domain=["D2"],
+                                       fresh=False, budget_tokens=200)
     assert links and all(l["ref_id"] == "P9" for l in links)   # D1 event excluded by domain
-    assert "инвестициям" in prompt or "инвестиции" in prompt
+    assert "инвест" in context                                 # the retrieved chunk text
 
 
 def test_links_carry_kind_and_ref_id():
@@ -28,11 +28,12 @@ def test_links_carry_kind_and_ref_id():
     assert all({"kind", "ref_id", "title", "score"} <= set(l) for l in links)
 
 
-def test_prompt_includes_system_and_question():
+def test_context_contains_retrieved_chunk():
+    # retrieve_and_pack now returns ONLY the context block (system/question are added by the
+    # chat template downstream); the context must carry the retrieved chunk text.
     store = _store()
-    prompt, _ = retrieve_and_pack(store, "когда митап", domain=[], fresh=False, budget_tokens=200)
-    assert SYSTEM_PROMPT.split("\n")[0] in prompt
-    assert "когда митап" in prompt
+    context, _ = retrieve_and_pack(store, "когда митап", domain=[], fresh=False, budget_tokens=200)
+    assert "митап" in context.lower() or "нетворкинг" in context.lower()
 
 
 def test_reranker_shrinks_to_top_n_and_reorders():
@@ -41,8 +42,8 @@ def test_reranker_shrinks_to_top_n_and_reorders():
     # fake cross-encoder: prefer the investment chunk regardless of BM25
     rr = Reranker(lambda q, texts: [1.0 if "инвест" in t else 0.0 for t in texts])
     # query lexically surfaces BOTH docs (резиденты->E1, инвестиции->P9); reranker then reorders
-    prompt, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
-                                      budget_tokens=500, reranker=rr, rerank_top=1)
+    _, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                 budget_tokens=500, reranker=rr, rerank_top=1)
     assert len(links) == 1 and links[0]["ref_id"] == "P9"   # reranker floated P9 to the single kept slot
 
 
@@ -51,13 +52,13 @@ def test_rerank_min_score_drops_weak_chunks_and_can_abstain():
     store = _store()
     # reranker scores everything low (0.1) -> a 0.5 threshold drops all -> empty context (abstain)
     rr = Reranker(lambda q, texts: [0.1 for _ in texts])
-    prompt, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
-                                      budget_tokens=500, reranker=rr, rerank_min_score=0.5)
+    _, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                 budget_tokens=500, reranker=rr, rerank_min_score=0.5)
     assert links == []                                  # nothing survived the threshold
 
 
 def test_empty_retrieval_yields_no_links_but_valid_prompt():
     store = _store()
-    prompt, links = retrieve_and_pack(store, "квантовая хромодинамика кварков", domain=["D1"],
-                                      fresh=False, budget_tokens=200)
-    assert isinstance(prompt, str) and prompt   # still grounded to persona
+    context, links = retrieve_and_pack(store, "квантовая хромодинамика кварков", domain=["D1"],
+                                       fresh=False, budget_tokens=200)
+    assert isinstance(context, str)   # empty context is valid -> the system prompt drives abstain

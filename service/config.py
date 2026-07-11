@@ -41,7 +41,11 @@ class RagConfig:
     # drop reranked chunks below this cross-encoder score (None=off; tune on a RU golden set).
     rerank_min_score: float = (lambda v: float(v) if v else None)(os.getenv("RAG_RERANK_MIN_SCORE", ""))
     pg_dsn: str = os.getenv("RAG_PG_DSN", "")
-    threads: int = int(os.getenv("RAG_THREADS", "4"))          # decode (memory-bound): physical cores
+    threads: int = int(os.getenv("RAG_THREADS", "4"))
+    # Chat template for the instruct model. "chatml" is correct for Qwen/RuadaptQwen3 (fixes the
+    # system-prompt leak + looping seen with raw completion). Empty -> llama.cpp auto-detects
+    # from the GGUF's embedded chat_template.
+    chat_format: str = os.getenv("RAG_CHAT_FORMAT", "chatml")          # decode (memory-bound): physical cores
     threads_batch: int = int(os.getenv("RAG_THREADS_BATCH", "4"))  # prefill (compute-bound)
     # Prompt-lookup (n-gram) decoding: lossless, but CPU gain is workload-dependent and
     # measured SLOWER in one local test — default OFF; enable (e.g. 10) only if a VM

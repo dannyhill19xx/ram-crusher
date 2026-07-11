@@ -5,7 +5,6 @@ Reuses ramcrusher components (store/retriever/policy/window); NOT Engine.answer
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
-from ramcrusher.window import assemble
 
 SYSTEM_PROMPT = (
     "Ты — Atlanty GPT, комьюнити-менеджер бизнес-клуба «Атланты». "
@@ -84,7 +83,9 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
     by_id = {id(c): ch for c, ch in cand_chunk}
     sel = _policy.select([c for c, _ in cand_chunk], budget=budget_tokens)
     kept_chunks = [by_id[id(c)] for c in sel.kept]
-    prompt = assemble(SYSTEM_PROMPT, None, [ch.text for ch in kept_chunks], question)
+    # Return only the retrieved CONTEXT block; the caller passes (system, context, question)
+    # to the chat template so the model gets proper role turns (no prompt leak / looping).
+    context = "\n\n".join(ch.text for ch in kept_chunks)
     # links: dedup by (kind, ref_id), best relevance first
     seen, links = set(), []
     for c in sel.kept:
@@ -94,4 +95,4 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
             seen.add(key)
             links.append({"kind": ch.kind, "ref_id": ch.ref_id,
                           "title": ch.title or "", "score": round(float(real[id(c)]), 4)})
-    return prompt, links
+    return context, links
