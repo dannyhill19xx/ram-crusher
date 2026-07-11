@@ -12,5 +12,5 @@ def test_parse_sse_data_extracts_json_and_ignores_noise():
 
 def test_injected_backend_still_wins():
     # the app/tests path is unaffected by the backend seam
-    fn = make_stream_fn(injected=lambda p, m: iter(["ok"]))
-    assert list(fn("p", 4)) == ["ok"]
+    fn = make_stream_fn(injected=lambda s, c, q, m: iter(["ok"]))
+    assert list(fn("s", "c", "q", 4)) == ["ok"]

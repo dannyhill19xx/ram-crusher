@@ -50,25 +50,38 @@ def build_docs(rows):
     return docs
 
 
+# SQL for the public tables — verified against the mp-core-api EF configs (2026-07-11):
+#   table `post` is SINGULAR (PostConfiguration.ToTable("post")); `departments`/`events`/
+#   `comments` are plural. Event.Status is stored LOWERCASE ('published') via
+#   HasConversion(v => v.ToString().ToLowerInvariant()). The dict KEY "posts" is the internal
+#   build_docs shape and is unrelated to the DB table name.
+PUBLIC_QUERIES = {
+    "departments": "SELECT id, name, subtitle, description, constitution FROM departments",
+    "events": ("SELECT id, title, short_description, description, target_audience, "
+               "speaker_name, community_id, status FROM events WHERE status = 'published'"),
+    "posts": ("SELECT id, title, text, markdown, community_id, deleted_at, published_at "
+              "FROM post WHERE deleted_at IS NULL AND published_at IS NOT NULL"),
+    "comments": ("SELECT c.id, c.body, c.post_id, p.community_id, c.deleted_at "
+                 "FROM comments c JOIN post p ON p.id = c.post_id "
+                 "WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL"),
+}
+
+
 def postgres_rows(dsn):
-    """Production provider: read the public tables from Postgres into the build_docs shape.
-    Uses psycopg (import here so unit tests need no DB driver)."""
+    """Production provider: read the public tables into the build_docs shape. Each table is
+    queried INDEPENDENTLY (autocommit) so a schema drift in one source degrades to the others
+    instead of zeroing the whole index (the VM smoke-test failure mode). Uses psycopg
+    (imported here so unit tests need no DB driver)."""
     import psycopg
     from psycopg.rows import dict_row
     out = {}
-    q = {
-        "departments": "SELECT id, name, subtitle, description, constitution FROM departments",
-        "events": ("SELECT id, title, short_description, description, target_audience, "
-                   "speaker_name, community_id, status FROM events WHERE status = 'Published'"),
-        "posts": ("SELECT id, title, text, markdown, community_id, deleted_at, published_at "
-                  "FROM posts WHERE deleted_at IS NULL AND published_at IS NOT NULL"),
-        "comments": ("SELECT c.id, c.body, c.post_id, p.community_id, c.deleted_at "
-                     "FROM comments c JOIN posts p ON p.id = c.post_id "
-                     "WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL"),
-    }
-    with psycopg.connect(dsn) as conn:
-        for key, sql in q.items():
-            with conn.cursor(row_factory=dict_row) as cur:
-                cur.execute(sql)
-                out[key] = cur.fetchall()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        for key, sql in PUBLIC_QUERIES.items():
+            try:
+                with conn.cursor(row_factory=dict_row) as cur:
+                    cur.execute(sql)
+                    out[key] = cur.fetchall()
+            except Exception as ex:                      # one bad table must not zero the index
+                print(f"[rag] ETL: table '{key}' skipped: {ex}", flush=True)
+                out[key] = []
     return out

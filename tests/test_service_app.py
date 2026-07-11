@@ -20,7 +20,7 @@ def _docs():
 
 def _client():
     store = build_index(_docs())
-    fake_stream = lambda prompt, max_tokens: iter(["Ответ ", "готов", "."])
+    fake_stream = lambda system, context, question, max_tokens: iter(["Ответ ", "готов", "."])
     app = create_app(store=store, stream_fn=fake_stream)
     return TestClient(app)
 
@@ -58,7 +58,7 @@ def test_chat_streams_tokens_then_done_with_links():
 
 def test_cache_hit_short_circuits_without_calling_model():
     store = build_index(_docs())
-    def boom(prompt, max_tokens):
+    def boom(system, context, question, max_tokens):
         raise AssertionError("model must NOT be called on a cache hit")
         yield  # pragma: no cover
     cache = SemanticCache(_emb, threshold=0.9)
@@ -72,7 +72,7 @@ def test_cache_hit_short_circuits_without_calling_model():
 
 def test_cache_miss_then_populates():
     store = build_index(_docs())
-    fake = lambda p, m: iter(["Ответ ", "из ", "модели."])
+    fake = lambda s, c, q, m: iter(["Ответ ", "из ", "модели."])
     cache = SemanticCache(_emb, threshold=0.9)
     client = TestClient(create_app(store=store, stream_fn=fake, cache=cache))
     events = _parse_sse(client.post("/chat", json={"question": "когда митап и кто спикер",
@@ -84,7 +84,7 @@ def test_cache_miss_then_populates():
 
 def test_chat_error_event_when_generation_fails():
     store = build_index(_docs())
-    def boom(prompt, max_tokens):
+    def boom(system, context, question, max_tokens):
         raise RuntimeError("model down")
         yield  # pragma: no cover
     app = create_app(store=store, stream_fn=boom)

@@ -1,4 +1,17 @@
-from service.etl import build_docs, PUBLIC_KINDS
+from service.etl import build_docs, PUBLIC_KINDS, PUBLIC_QUERIES
+
+
+def test_etl_queries_use_real_mp_core_api_table_names_and_status():
+    # Regression for the VM smoke-test bugs: the mp-core-api schema uses table `post`
+    # (singular, EF ToTable("post")) and stores Event.Status LOWERCASE ('published').
+    posts = PUBLIC_QUERIES["posts"].lower()
+    assert " from post " in f" {posts} " and "from posts" not in posts       # singular table
+    comments = PUBLIC_QUERIES["comments"].lower()
+    assert "join post " in comments and "join posts" not in comments          # singular in JOIN
+    assert "'published'" in PUBLIC_QUERIES["events"]                           # lowercase enum value
+    assert "'Published'" not in PUBLIC_QUERIES["events"]
+    assert "from departments" in PUBLIC_QUERIES["departments"].lower()
+    assert "from events" in PUBLIC_QUERIES["events"].lower()
 
 
 def _rows():
