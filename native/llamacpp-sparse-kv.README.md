@@ -85,11 +85,41 @@ stack (`RC_KV_DISK` + `RC_KV_TOPK` + maintained bounds) co-runs correctly (same
   eviction). Realising a measured bounded-RAM `>RAM` context needs explicit cold-page
   eviction + a real `>RAM` run.
 
+## Verified compatible with current llama.cpp + Qwen3.5/Bonsai-27B hybrid arch (2026-07-21)
+
+Checked whether this patch (cut against `72874f55...`) still applies to **current**
+llama.cpp, motivated by PrismML's Bonsai-27B release (`general.architecture=qwen35`
+in its GGUF, confirmed via a header-only range-fetch — no full weight download):
+a 64-layer hybrid, **16 classic-attention + 48 Gated-DeltaNet** (SSM-style fixed
+state, doesn't grow with context), quantized to `GGML_TYPE_Q1_0`/`Q2_0`.
+
+- `LLM_ARCH_QWEN35` + `GGML_TYPE_Q1_0`/`Q2_0` are **already in mainline** (verified
+  in the llama.cpp vendored inside `llama-cpp-python==0.3.34`, released 2026-07-12) —
+  **no PrismML fork needed** to load Bonsai's weights.
+- `git apply` / `patch -p1` of this patch against that vendored tree succeeds with
+  only line-offset shifts, no rejects.
+- **Full `cmake --build` succeeded** (`-DLLAMA_CURL=OFF -DGGML_NATIVE=OFF`, target
+  `llama-app`) — the patched `llama-graph.cpp`/`llama-kv-cache.cpp` compile clean
+  against the current codebase, not just text-apply. `strings` on the resulting
+  `libllama.so` confirms both the patch's env vars (`RC_KV_TOPK`, `RC_KV_KFRAC`,
+  `RC_KV_MAINTAIN`, ...) and the `qwen35`/`qwen35moe` arch-name literals are
+  present in the compiled binary.
+- **Not yet verified: runtime.** No real Bonsai GGUF was loaded (multi-GB download,
+  not done here) — whether `build_attn_mha`'s call sites for qwen35's 16 attention
+  layers actually route through the custom op at decode, and whether the op's
+  preconditions (F32 query, F16/F32 KV, no MLA/sinks) hold for this architecture,
+  is unconfirmed. The 48 DeltaNet layers are expected to bypass this op entirely
+  (they don't call `build_attn_mha`), which — if true — is a smaller win than on a
+  fully-dense model: only 16/64 layers have a growing KV to sparsify in the first
+  place.
+
 ## Apply + build + run
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 72874f559c598b8f89fbb24864868337cf5afb4c      # base the patch was cut against
+# (verified 2026-07-21 to ALSO apply + compile clean against current master /
+#  the llama.cpp vendored in llama-cpp-python==0.3.34 — see note above)
 git apply /path/to/ram-crusher/native/llamacpp-sparse-kv.patch
 # build with zig (no MSVC/cmake needed beyond pip): see ram-crusher/native/build_llamacpp.sh
 ZIG=$(command -v zig) LLAMA_CPP=$PWD sh /path/to/ram-crusher/native/build_llamacpp.sh
