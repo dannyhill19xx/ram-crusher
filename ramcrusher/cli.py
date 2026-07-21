@@ -88,6 +88,13 @@ def main():
                          "Bonsai: 16 attention of 64 total, rest fixed-state SSM)")
     ap.add_argument("--n-kv-heads", type=int, default=None)
     ap.add_argument("--head-dim", type=int, default=None)
+    ap.add_argument("--threads", type=int, default=os.cpu_count() or 4,
+                    help="was hardcoded to 8 regardless of actual cores -- oversubscribing "
+                         "a smaller box slows decode (measured: ~9x slower on a 4-core box)")
+    ap.add_argument("--max-tokens", type=int, default=32,
+                    help="reasoning models (e.g. Bonsai's <think>...</think>) can exhaust "
+                         "this mid-thought before reaching the answer -- raise it (150-250) "
+                         "for those; small non-reasoning models are fine at the default")
     args = ap.parse_args()
 
     av0, tot, load0 = avail_ram()
@@ -102,7 +109,7 @@ def main():
 
     print("[3a] loading compute core (llama.cpp)...", flush=True)
     kv = 8 if args.kv_type == "q8_0" else 1   # GGML_TYPE: Q8_0=8, F16=1
-    llm = llama_cpp.Llama(model_path=args.model, n_ctx=args.n_ctx, n_threads=8,
+    llm = llama_cpp.Llama(model_path=args.model, n_ctx=args.n_ctx, n_threads=args.threads,
                           n_batch=512, flash_attn=True, type_k=kv, type_v=kv, verbose=False)
     count_tokens = lambda s: len(llm.tokenize(s.encode(), add_bos=False))
 
@@ -110,7 +117,7 @@ def main():
         # Use the model's CHAT TEMPLATE (not raw completion): instruct models need it
         # to obey instructions; raw completion makes them ramble (SPIKE.md phase 5).
         r = llm.create_chat_completion(messages=[{"role": "user", "content": prompt}],
-                                       max_tokens=32, temperature=0.0)
+                                       max_tokens=args.max_tokens, temperature=0.0)
         return r["choices"][0]["message"]["content"].strip()
 
     try:

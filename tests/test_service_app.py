@@ -1,6 +1,7 @@
 import json
 from fastapi.testclient import TestClient
 from service.app import create_app
+from service.config import RagConfig
 from service.rag import build_index
 from service.cache import SemanticCache
 
@@ -91,3 +92,58 @@ def test_chat_error_event_when_generation_fails():
     r = TestClient(app).post("/chat", json={"question": "привет"})
     events = _parse_sse(r.text)
     assert any(e["event"] == "error" for e in events)   # caller (.NET) falls back
+
+
+def _auth_app():
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    cfg = RagConfig(api_key="secret123")
+    return create_app(store=store, stream_fn=fake_stream, cfg=cfg)
+
+
+def test_health_never_requires_auth():
+    r = TestClient(_auth_app()).get("/health")
+    assert r.status_code == 200
+
+
+def test_chat_rejects_missing_or_wrong_bearer_token_when_api_key_set():
+    client = TestClient(_auth_app())
+    r = client.post("/chat", json={"question": "когда митап"})
+    assert r.status_code == 401
+
+    r = client.post("/chat", json={"question": "когда митап"},
+                    headers={"Authorization": "Bearer wrong"})
+    assert r.status_code == 401
+
+
+def test_chat_accepts_correct_bearer_token():
+    client = TestClient(_auth_app())
+    r = client.post("/chat", json={"question": "когда митап"},
+                    headers={"Authorization": "Bearer secret123"})
+    assert r.status_code == 200
+
+
+def test_reindex_also_requires_auth_when_api_key_set():
+    client = TestClient(_auth_app())
+    assert client.post("/reindex").status_code == 401
+    r = client.post("/reindex", headers={"Authorization": "Bearer secret123"})
+    assert r.status_code == 200
+
+
+def test_auth_disabled_by_default_when_no_api_key_configured():
+    # RagConfig() default (api_key="") -- matches every pre-existing test in this file
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    app = create_app(store=store, stream_fn=fake_stream, cfg=RagConfig())
+    r = TestClient(app).post("/chat", json={"question": "когда митап"})
+    assert r.status_code == 200          # no Authorization header needed
+
+
+def test_rate_limit_rejects_excess_requests_per_window():
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    cfg = RagConfig(rate_limit_per_min=2)
+    client = TestClient(create_app(store=store, stream_fn=fake_stream, cfg=cfg))
+    codes = [client.post("/chat", json={"question": "когда митап"}).status_code
+             for _ in range(3)]
+    assert codes == [200, 200, 429]      # 3rd request in the same minute is rejected
