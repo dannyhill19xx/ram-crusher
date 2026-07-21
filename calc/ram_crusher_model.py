@@ -18,18 +18,31 @@ class ModelProfile:
     dtype_bytes: float       # 2.0 fp16 | 1.0 int8 | 0.5 int4
     weight_bytes: float      # total weights in serving dtype
     active_weight_bytes: float = None   # MoE: bytes read/token; None -> dense (== weight_bytes)
-    kv_state_bytes: float = 0.0         # SSM/RWKV constant per-seq state; 0 -> classic attention
+    kv_state_bytes: float = 0.0         # SSM/DeltaNet/RWKV constant per-seq state (fixed, not per-token)
+    n_attn_layers: int = None           # layers with a growing classic KV cache; None -> all n_layers
+                                        # (hybrid models, e.g. Qwen3.5/Bonsai: 16 attn + 48 SSM of 64)
 
     def __post_init__(self):
         if self.active_weight_bytes is None:
             object.__setattr__(self, "active_weight_bytes", self.weight_bytes)
+        if self.n_attn_layers is None:
+            object.__setattr__(self, "n_attn_layers", self.n_layers)
+
+
+def kv_growing_bytes_per_token(m: ModelProfile) -> float:
+    """Marginal KV bytes added per token by the classic-attention layers only
+    (excludes the fixed SSM/DeltaNet state, which does not grow with n_tokens)."""
+    return 2 * m.n_attn_layers * m.n_kv_heads * m.head_dim * m.dtype_bytes
 
 
 def kv_cache_bytes(m: ModelProfile, n_tokens: int, batch: int = 1) -> float:
-    """Total KV bytes for `batch` sequences of length `n_tokens`."""
-    if m.kv_state_bytes > 0:
-        return m.kv_state_bytes * batch
-    return 2 * m.n_layers * m.n_kv_heads * m.head_dim * n_tokens * m.dtype_bytes * batch
+    """Total KV bytes for `batch` sequences of length `n_tokens`: the fixed
+    SSM/DeltaNet state (if any) plus the growing classic-attention KV cache
+    (if any) — additive, so hybrid models (some layers SSM, some attention)
+    are handled by summing both rather than picking one or the other."""
+    fixed = m.kv_state_bytes * batch
+    growing = kv_growing_bytes_per_token(m) * n_tokens * batch
+    return fixed + growing
 
 
 @dataclass(frozen=True)
@@ -44,10 +57,9 @@ def bytes_per_step(m: ModelProfile, n_tokens: int, batch: int = 1,
     """Bytes that must move per decode step. Weights are read once per step
     (matmul reuses them across the batch); KV is per-sequence so it scales with batch."""
     weight = m.active_weight_bytes
-    if m.kv_state_bytes > 0:
-        kv = m.kv_state_bytes * batch
-    else:
-        kv = sparsity * 2 * m.n_layers * m.n_kv_heads * m.head_dim * n_tokens * m.dtype_bytes * batch
+    fixed = m.kv_state_bytes * batch
+    growing = sparsity * kv_growing_bytes_per_token(m) * n_tokens * batch
+    kv = fixed + growing
     return StepBytes(weight_bytes=weight, kv_bytes=kv, tokens=batch)
 
 

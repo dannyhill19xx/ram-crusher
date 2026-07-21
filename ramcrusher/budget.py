@@ -5,7 +5,7 @@ the working-context size so that weights + KV(N) + headroom never exceed the
 budget — enforcing spike finding F3 (RAM->swap is the real cliff on cheap
 hardware, hit far before RAM->NVMe).
 """
-from calc.ram_crusher_model import ModelProfile, kv_cache_bytes
+from calc.ram_crusher_model import ModelProfile, kv_cache_bytes, kv_growing_bytes_per_token
 
 
 class MemoryBudget:
@@ -17,10 +17,14 @@ class MemoryBudget:
         self.headroom_frac = headroom_frac
 
     def per_token_kv_bytes(self):
-        return kv_cache_bytes(self.model, n_tokens=1)
+        # marginal cost of one more token: only the growing classic-attention
+        # KV cache: any fixed SSM/DeltaNet state is constant, not per-token
+        # (it's covered as a fixed cost in `_kv_budget`, like weight_bytes).
+        return kv_growing_bytes_per_token(self.model)
 
     def _kv_budget(self):
-        return self.ram_budget_bytes * (1.0 - self.headroom_frac) - self.model.weight_bytes
+        fixed = self.model.weight_bytes + self.model.kv_state_bytes
+        return self.ram_budget_bytes * (1.0 - self.headroom_frac) - fixed
 
     def max_context_tokens(self):
         per = self.per_token_kv_bytes()
