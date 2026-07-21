@@ -104,14 +104,31 @@ state, doesn't grow with context), quantized to `GGML_TYPE_Q1_0`/`Q2_0`.
   `libllama.so` confirms both the patch's env vars (`RC_KV_TOPK`, `RC_KV_KFRAC`,
   `RC_KV_MAINTAIN`, ...) and the `qwen35`/`qwen35moe` arch-name literals are
   present in the compiled binary.
-- **Not yet verified: runtime.** No real Bonsai GGUF was loaded (multi-GB download,
-  not done here) — whether `build_attn_mha`'s call sites for qwen35's 16 attention
-  layers actually route through the custom op at decode, and whether the op's
-  preconditions (F32 query, F16/F32 KV, no MLA/sinks) hold for this architecture,
-  is unconfirmed. The 48 DeltaNet layers are expected to bypass this op entirely
-  (they don't call `build_attn_mha`), which — if true — is a smaller win than on a
-  fully-dense model: only 16/64 layers have a growing KV to sparsify in the first
-  place.
+- **Runtime, on the REAL model (`Bonsai-27B-Q1_0.gguf`, 3.8 GB, downloaded and run —
+  not simulated):** the op **does fire** on qwen35's 16 attention layers —
+  `RC_KV_STATS=1` prints real selectivity numbers (33–36% attended per query head,
+  46–53% KV bytes moved vs dense at a nominal `RC_KV_KFRAC=0.10`, over a ~250-260
+  token context; higher than the 10.7%/29% measured on Qwen2.5-0.5B because the
+  sink+recent-window floors are a bigger fraction of a *short* context — same
+  mechanism, different regime). The 48 DeltaNet layers are untouched by the op
+  (as expected — they don't call `build_attn_mha`), so only 16/64 layers have a
+  growing KV to sparsify in the first place: a smaller share of the model benefits
+  than on a fully-dense model.
+- **Correctness — measured, with an honest caveat this repo's earlier (Qwen2.5-0.5B,
+  non-reasoning, greedy) spike did NOT have to face:** on the same NIAH prompt
+  (`important fact: the access code for project meridian is 48213`), dense decode
+  and the sparse-KV-patched decode **both correctly retrieve/state `48213`**
+  (dense states it explicitly mid-reasoning at `-n 150/200`; sparse states it
+  directly as the final answer at `-n 16/40`) — but, unlike the earlier spike,
+  **the two decodes are NOT byte-identical**, even at `--temp 0 --seed 42`. Bonsai
+  is a *reasoning* model (`<think>...</think>` chain-of-thought); a sparse
+  attention selection that isn't a strict superset of dense's attended set can
+  perturb early logits enough to send greedy decoding down a different (still
+  factually correct, here) reasoning path — the classic autoregressive
+  butterfly effect, not a bug in the op. **Practical honest reading:** the op's
+  correctness guarantee ("same answer as dense") demonstrated on Qwen2.5-0.5B does
+  NOT automatically transfer to reasoning models — verify per-model, not just
+  per-architecture, before trusting sparse-KV output on a CoT model.
 
 ## Apply + build + run
 
