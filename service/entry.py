@@ -1,10 +1,20 @@
-"""Production ASGI entry: build the index from Postgres, wire the real llama.cpp streamer,
-reranker, hybrid dense embedder and semantic cache, and WARM the model. Served by uvicorn
-(see Dockerfile.rag). All tunables via RAG_* env (service/config.py). Optional components
-(reranker / dense embedder / cache) degrade gracefully to None if their libs are unavailable."""
+"""Production ASGI entry for the generic (single-tenant) deployment: wire the
+real llama.cpp streamer, reranker, hybrid dense embedder and semantic cache,
+and WARM the model. Served by uvicorn (see service/Dockerfile). All tunables
+via RAG_* env (service/config.py). Optional components (reranker / dense
+embedder / cache) degrade gracefully to None if their libs are unavailable.
+
+This entry point knows NOTHING about any customer's database schema or
+domain vocabulary -- the only supported corpus sources here are a local
+markdown/Obsidian vault (RAG_VAULT_DIR, service/vault.py) or an empty index
+populated later via POST /documents (service/app.py's generic ingestion
+endpoint). A customer with their own data source (their own DB, their own
+domain `kind` taxonomy, their own persona) integrates by writing an adapter
+under integrations/<customer>/ that pushes documents INTO this service's
+public API -- see integrations/atlanty/ for a worked example -- rather than
+this package reaching into their systems."""
 from service.app import create_app
 from service.config import RagConfig
-from service.etl import build_docs, postgres_rows
 from service.llm import make_stream_fn
 from service.rag import build_index
 from service.rerank import make_reranker
@@ -28,19 +38,16 @@ _embed = _try(lambda: make_embedder(_cfg.embed_model), "embedder") if _cfg.hybri
 _doc_embed, _query_embed = _embed if _embed else (None, None)
 _embed_fns = (_doc_embed, _query_embed) if _doc_embed else None
 
-# Corpus source: a markdown/Obsidian vault (RAG_VAULT_DIR set) takes precedence over
-# Postgres -- lets a deployment run without a database. Degrade to an empty index if the
-# configured source is unreachable at boot (container stays up; /reindex repopulates once
-# it's back) — never crash-loop the sidecar on a transient DB/filesystem hiccup.
+# Corpus source: a markdown/Obsidian vault (RAG_VAULT_DIR) if configured, else an
+# empty index -- documents arrive later via POST /documents. Degrade to empty if
+# the vault path is unreadable at boot (container stays up; /reindex or
+# /documents repopulates once it's fixed) -- never crash-loop on a transient hiccup.
 if _cfg.vault_dir:
     _docs = _try(lambda: read_vault(_cfg.vault_dir), "markdown vault") or []
     _doc_provider = lambda: read_vault(_cfg.vault_dir)
-    _row_provider = None
 else:
-    _rows = (_try(lambda: postgres_rows(_cfg.pg_dsn), "postgres index") if _cfg.pg_dsn else {}) or {}
-    _docs = build_docs(_rows)
+    _docs = []
     _doc_provider = None
-    _row_provider = (lambda: postgres_rows(_cfg.pg_dsn)) if _cfg.pg_dsn else None
 _store = build_index(_docs, embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
 _stream = make_stream_fn(cfg=_cfg)
 
@@ -54,8 +61,7 @@ _cache = _try(lambda: make_cache(injected=_query_embed, threshold=_cfg.cache_thr
               if _query_embed else make_cache(threshold=_cfg.cache_threshold), "semantic cache")
 
 app = create_app(
-    store=_store, stream_fn=_stream, cfg=_cfg,
-    row_provider=_row_provider, doc_provider=_doc_provider,
+    store=_store, stream_fn=_stream, cfg=_cfg, doc_provider=_doc_provider,
     reranker=(_try(make_reranker, "reranker") if _cfg.rerank_enabled else None),
     cache=_cache, embed_fns=_embed_fns,
 )

@@ -1,3 +1,8 @@
+> **Superseded (2026-07-22):** the direct-Postgres-coupled architecture this plan
+> implements moved out of `service/` (the core product) into `integrations/atlanty/`
+> during the multi-tenancy refactor. Kept as a historical record; see
+> `service/tenant.py` and `integrations/atlanty/` for the current architecture.
+
 # Atlanty RAG Sidecar — Implementation Plan (Plan 1 of 3)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -1,15 +1,27 @@
-"""FastAPI sidecar: POST /chat (SSE), GET /health, POST /reindex. Streams tokens as the
-model generates (fast perceived latency), then a final `done` event with citation links.
-Any generation failure emits an `error` event so the .NET caller falls back to rule-based.
+"""FastAPI RAG service: POST /chat (SSE), GET /health, POST /documents (generic
+ingestion), POST /reindex. Streams tokens as the model generates (fast perceived
+latency), then a final `done` event with citation links. Any generation failure
+emits an `error` event so the caller can fall back gracefully.
 
-Serving hardening (spec NOW-3): a semantic answer cache short-circuits repeats (no model
-call); a single-flight lock serializes generation so two requests never contend for the
-4 vCPUs / OOM the swap-0 box; an injectable reranker shrinks the prompt before generation.
+Serving hardening: a semantic answer cache short-circuits repeats (no model
+call); a single-flight lock serializes generation so requests never contend for
+a small box's CPU/RAM; an injectable reranker shrinks the prompt before
+generation.
 
-Access control: /chat + /reindex require `Authorization: Bearer <RAG_API_KEY>` when
-RAG_API_KEY is set (empty = disabled, the prior open-by-default behavior -- local dev/tests
-don't need to set it). /health, /status and /dashboard stay unauthenticated (orchestrator/LB
-probes and ops monitoring tooling that isn't handed the caller's API key)."""
+Multi-tenancy (service/tenant.py): a customer integrates by being registered
+as a Tenant and pushing documents to POST /documents with their own API key --
+we never reach into a customer's database with knowledge of their schema (that
+kind of customer-specific sync, if a customer wants one, lives in
+integrations/<customer>/, calling this same public API from the outside, not
+living inside this package). Passing a `tenants` registry to create_app()
+enables this; omitting it keeps the original single-tenant behavior (one
+global store/cache/config, exactly as before) for simple deployments/tests.
+
+Access control: /chat, /documents and /reindex require `Authorization: Bearer
+<key>` when auth is configured (RAG_API_KEY in single-tenant mode; the
+tenant's own key in multi-tenant mode). /health, /status and /dashboard stay
+unauthenticated (orchestrator/LB probes and ops monitoring tooling that isn't
+handed a caller's API key)."""
 import json
 import threading
 import time
@@ -22,8 +34,8 @@ from pydantic import BaseModel
 from service.config import RagConfig
 from service.llm import Streamer
 from service.metrics import Metrics
-from service.rag import SYSTEM_PROMPT, retrieve_and_pack, build_index
-from service.etl import build_docs
+from service.rag import retrieve_and_pack, build_index
+from service.tenant import DEFAULT_SYSTEM_PROMPT, Tenant, TenantRegistry
 
 
 class ChatRequest(BaseModel):
@@ -31,6 +43,18 @@ class ChatRequest(BaseModel):
     domain: list[str] = []
     fresh: bool = False
     max_tokens: int | None = None
+
+
+class Document(BaseModel):
+    text: str
+    kind: str | None = None
+    ref_id: str | None = None
+    domain_id: str | None = None
+    title: str | None = None
+
+
+class IngestRequest(BaseModel):
+    documents: list[Document]
 
 
 def _sse(event, data):
@@ -83,10 +107,14 @@ def _tile(label, value, cls=""):
     return f'<div class="tile"><div class="label">{label}</div><div class="value {cls}">{value}</div></div>'
 
 
-def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=None,
-               doc_provider=None, reranker=None, cache=None, embed_fns=None):
+def create_app(store=None, stream_fn=None, cfg: RagConfig = None, doc_provider=None,
+               reranker=None, cache=None, embed_fns=None, tenants: TenantRegistry = None,
+               system_prompt: str = None, intent_rules=()):
     cfg = cfg or RagConfig()
-    app = FastAPI(title="Atlanty RAG sidecar")
+    system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+    app = FastAPI(title="RAM Crusher RAG service")
+    # Single-tenant state (used when `tenants` is not given -- back-compat with
+    # simple single-customer deployments and every pre-multi-tenancy test).
     state = {"store": store, "streamer": Streamer(stream_fn) if stream_fn else None,
              "reranker": reranker, "cache": cache}
     gen_lock = threading.Lock()          # single-flight: one generation at a time (4 vCPU / swap-0)
@@ -94,9 +122,22 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
     metrics = Metrics()
 
     def _authorize(authorization: str | None = Header(default=None)):
-        """FastAPI dependency: enforce Bearer auth (if RAG_API_KEY set) + rate limit.
-        Returns the caller's identity (the key, or "anonymous" when auth is disabled)
-        so the rate limiter can bucket per-caller instead of globally."""
+        """FastAPI dependency: enforce Bearer auth + rate limit. Returns
+        (tenant_or_None, caller_id). In multi-tenant mode (`tenants` given)
+        the bearer token IS the tenant's own API key, resolved to their
+        isolated store/cache/config -- unknown key -> 401, no anonymous
+        fallback (every tenant must have a key). In single-tenant mode,
+        behavior is unchanged from before: RAG_API_KEY empty = auth disabled."""
+        if tenants is not None:
+            if not authorization or not authorization.startswith("Bearer "):
+                raise HTTPException(status_code=401, detail="missing bearer token")
+            token = authorization[len("Bearer "):]
+            tenant = tenants.resolve(token)
+            if tenant is None:
+                raise HTTPException(status_code=401, detail="unknown API key")
+            if not limiter.allow(token):
+                raise HTTPException(status_code=429, detail="rate limit exceeded")
+            return tenant, token
         if not cfg.api_key:
             caller = "anonymous"
         else:
@@ -108,14 +149,25 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
             caller = token
         if not limiter.allow(caller):
             raise HTTPException(status_code=429, detail="rate limit exceeded")
-        return caller
+        return None, caller
+
+    def _ctx(tenant: Tenant | None):
+        """Resolve the effective (store, cache, reranker, system_prompt,
+        intent_rules, dense_weight) for this request -- the tenant's own, or
+        the single-tenant globals when not in multi-tenant mode."""
+        if tenant is not None:
+            return (tenant.store, tenant.cache, tenant.reranker, tenant.system_prompt,
+                    tenant.intent_rules, tenant.dense_weight)
+        return (state["store"], state["cache"], state["reranker"], system_prompt,
+                intent_rules, cfg.dense_weight)
 
     def _health_info():
         st = state["store"]
         ok = st is not None and state["streamer"] is not None
         return {"status": "ok" if ok else "loading", "model": cfg.model_key,
                 "chunks": len(st) if st is not None else 0,
-                "cache": (len(state["cache"]._entries) if state["cache"] else 0)}
+                "cache": (len(state["cache"]._entries) if state["cache"] else 0),
+                "tenants": len(tenants) if tenants is not None else None}
 
     @app.get("/health")
     def health():
@@ -124,8 +176,8 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
     @app.get("/status")
     def status():
         """Ops view: /health's index/model info plus live request metrics
-        (uptime, cache hit rate, error count, avg latency) -- the piece that
-        was previously invisible without tailing logs."""
+        (uptime, cache hit rate, error count, avg latency) -- aggregated
+        across all tenants in multi-tenant mode."""
         return {**_health_info(), **metrics.snapshot()}
 
     @app.get("/dashboard", response_class=HTMLResponse)
@@ -144,30 +196,59 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
             _tile("Errors", s["errors"], err_cls),
             _tile("Avg latency (s)", s["avg_latency_s"] if s["avg_latency_s"] is not None else "—"),
         ])
-        return _DASHBOARD_HTML.format(title="Atlanty RAG sidecar — status", tiles=tiles)
+        return _DASHBOARD_HTML.format(title="RAM Crusher RAG service — status", tiles=tiles)
 
-    @app.post("/reindex")
-    def reindex(_caller: str = Depends(_authorize)):
-        if doc_provider is not None:
-            docs = doc_provider()
-        else:
-            rows = (row_provider or (lambda: {}))()
-            docs = build_docs(rows)
-        state["store"] = build_index(docs, embed_fns=embed_fns, dense_weight=cfg.dense_weight)
+    @app.post("/documents")
+    def ingest(req: IngestRequest, auth: tuple = Depends(_authorize)):
+        """Generic ingestion: push documents in, in the engine's own shape
+        (kind/ref_id/domain_id/title/text). This is the integration surface —
+        a customer syncs their own data source into their tenant by calling
+        this endpoint with their own API key; we never need to know their
+        schema. Appends to the existing index (or creates one on first push)."""
+        tenant, _ = auth
+        docs = [d.model_dump() for d in req.documents]
+        if tenant is not None:
+            if tenant.store is None:
+                tenant.store = build_index([], embed_fns=embed_fns, dense_weight=tenant.dense_weight)
+            tenant.store.ingest_docs(docs)
+            return {"status": "ok", "chunks": len(tenant.store)}
+        if state["store"] is None:
+            state["store"] = build_index([], embed_fns=embed_fns, dense_weight=cfg.dense_weight)
+        state["store"].ingest_docs(docs)
         return {"status": "ok", "chunks": len(state["store"])}
 
+    @app.post("/reindex")
+    def reindex(auth: tuple = Depends(_authorize)):
+        """Rebuild the index from `doc_provider` (a generic, already-doc-shaped
+        source, e.g. service/vault.py's markdown reader) -- if none is
+        configured, this just resets to an empty index. For most customers,
+        POST /documents (push, incremental) is the intended integration path;
+        /reindex is a secondary "pull and rebuild from a configured generic
+        source" mechanism, never customer-schema-aware."""
+        tenant, _ = auth
+        docs = doc_provider() if doc_provider is not None else []
+        dense_weight = tenant.dense_weight if tenant is not None else cfg.dense_weight
+        new_store = build_index(docs, embed_fns=embed_fns, dense_weight=dense_weight)
+        if tenant is not None:
+            tenant.store = new_store
+        else:
+            state["store"] = new_store
+        return {"status": "ok", "chunks": len(new_store)}
+
     @app.post("/chat")
-    def chat(req: ChatRequest, _caller: str = Depends(_authorize)):
+    def chat(req: ChatRequest, auth: tuple = Depends(_authorize)):
+        tenant, _ = auth
+        tenant_store, tenant_cache, tenant_reranker, tenant_prompt, tenant_intent, _ = _ctx(tenant)
+
         def gen():
             t0 = time.perf_counter()
-            cache = state["cache"]
             # Cache is scoped by domain[] (never serve a D1 answer to a D2 query) and is
             # DISABLED for fresh=true (time-sensitive queries must not be cached).
             scope = "|".join(sorted(req.domain or []))
-            use_cache = cache is not None and not req.fresh
+            use_cache = tenant_cache is not None and not req.fresh
             # 1) semantic answer cache — a hit skips retrieval + prefill + decode entirely.
             if use_cache:
-                hit = cache.get(req.question, scope=scope)
+                hit = tenant_cache.get(req.question, scope=scope)
                 if hit is not None:
                     answer, links = hit
                     yield _sse("token", {"delta": answer})
@@ -178,13 +259,13 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
             try:
                 with gen_lock:
                     context, links = retrieve_and_pack(
-                        state["store"], req.question, req.domain, req.fresh,
-                        cfg.rag_context_tokens, reranker=state["reranker"],
+                        tenant_store, req.question, req.domain, req.fresh,
+                        cfg.rag_context_tokens, reranker=tenant_reranker,
                         retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top,
-                        rerank_min_score=cfg.rerank_min_score)
+                        rerank_min_score=cfg.rerank_min_score, intent_rules=tenant_intent)
                     parts = []
                     for delta in state["streamer"].stream(
-                            SYSTEM_PROMPT, context, req.question, req.max_tokens or cfg.max_tokens):
+                            tenant_prompt, context, req.question, req.max_tokens or cfg.max_tokens):
                         parts.append(delta)
                         yield _sse("token", {"delta": delta})
                     yield _sse("done", {"links": links, "cached": False})
@@ -192,7 +273,7 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, row_provider=N
                 # Only cache GOOD answers — never an empty reply or an abstain ("no info"),
                 # so a transient bad answer isn't served to future users.
                 if use_cache and len(answer) >= 3 and "нет информации" not in answer.lower():
-                    cache.put(req.question, answer, links, scope=scope)
+                    tenant_cache.put(req.question, answer, links, scope=scope)
                 metrics.record(cached=False, error=False, latency_s=time.perf_counter() - t0)
             except Exception as ex:                       # never 5xx mid-stream; caller falls back
                 yield _sse("error", {"message": str(ex)})

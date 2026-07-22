@@ -1,3 +1,8 @@
+> **Note (2026-07-22):** the retrieval/serving code this plan optimizes now lives
+> split across `service/` (generic, shared by every tenant) and
+> `integrations/atlanty/` (Atlanty's own schema/persona), per the multi-tenancy
+> refactor. The speed-up techniques below still apply; only the module paths moved.
+
 # Atlanty RAG — Speed-up Plan (keep quality, CPU-only), 2026-07-08
 
 Grounded in a July-2026 web tech sweep (`workflows: atlanty-speedup-tech-sweep`) + our own

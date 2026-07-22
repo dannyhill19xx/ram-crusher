@@ -1,4 +1,5 @@
-from service.etl import build_docs, PUBLIC_KINDS, PUBLIC_QUERIES
+from integrations.atlanty.etl import build_docs, PUBLIC_KINDS, PUBLIC_QUERIES
+from integrations.atlanty.config import INTENT_RULES
 
 
 def test_event_docs_carry_category_anchor_and_date():
@@ -31,7 +32,7 @@ def test_category_query_ranks_event_first_not_community():
     }
     store = build_index(build_docs(rows), chunk_tokens=80, overlap=8)
     _, links = retrieve_and_pack(store, "какие ближайшие мероприятия", domain=[],
-                                 fresh=False, budget_tokens=300)
+                                 fresh=False, budget_tokens=300, intent_rules=INTENT_RULES)
     assert links and links[0]["kind"] == "event" and links[0]["ref_id"] == "E1"
 
 
