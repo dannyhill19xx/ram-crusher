@@ -82,15 +82,33 @@ def build_corpus_and_gold(rows: list[dict]):
     return docs, questions
 
 
-def evaluate(docs, questions, k=3, retrieve_k=10):
-    store = build_index(docs)
+def evaluate(docs, questions, k=3, retrieve_k=10, embed_fns=None, dense_weight=0.7,
+            rerank_fn=None):
+    """embed_fns=(doc_embed, query_embed) switches build_index to hybrid BM25+dense
+    (service/rag.py). None (default) is the shipped BM25-only baseline. Reports
+    recall@1 too, not just recall@3 -- at BM25-only's already-high recall@3 (~0.96) the
+    top-3 metric has little headroom left to show a hybrid/embedder improvement; recall@1
+    is a stricter, more sensitive probe of the same effect.
+
+    rerank_fn(query, texts) -> scores, if given, reorders each query's top-`retrieve_k`
+    BM25/hybrid candidates before scoring -- most SberQuAD top-1 misses have the gold
+    passage sitting at rank 2-3 already (same-article near-duplicates out-competing it
+    lexically), which is exactly the failure mode a cross-encoder reranker targets."""
+    store = build_index(docs, embed_fns=embed_fns, dense_weight=dense_weight)
     hits_at_k = 0
+    hits_at_1 = 0
     reciprocal_ranks = []
     for question, gold_ref_id in questions:
         hits = store.retrieve_scored(question, k=retrieve_k)
+        if rerank_fn is not None and hits:
+            chunks = [c for c, _score in hits]
+            scores = rerank_fn(question, [c.text for c in chunks])
+            hits = sorted(zip(chunks, scores), key=lambda p: p[1], reverse=True)
         ranked_ref_ids = [chunk.ref_id for chunk, _score in hits]
         if gold_ref_id in ranked_ref_ids[:k]:
             hits_at_k += 1
+        if ranked_ref_ids[:1] == [gold_ref_id]:
+            hits_at_1 += 1
         try:
             rank = ranked_ref_ids.index(gold_ref_id) + 1
             reciprocal_ranks.append(1.0 / rank)
@@ -101,6 +119,7 @@ def evaluate(docs, questions, k=3, retrieve_k=10):
         "n_questions": n,
         "n_unique_passages": len(docs),
         f"recall_at_{k}": hits_at_k / n if n else 0.0,
+        "recall_at_1": hits_at_1 / n if n else 0.0,
         "mrr": sum(reciprocal_ranks) / n if n else 0.0,
     }
 
@@ -110,6 +129,10 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n-questions", type=int, default=500)
     ap.add_argument("--k", type=int, default=3)
+    ap.add_argument("--embed-model", default=None,
+                    help="e.g. intfloat/multilingual-e5-large -- omit for BM25-only")
+    ap.add_argument("--reranker-model", default=None,
+                    help="a sentence-transformers CrossEncoder model, e.g. BAAI/bge-reranker-v2-m3")
     args = ap.parse_args()
 
     print(f"[sberquad-eval] fetching {args.n_questions} validation rows from {DATASET}...",
@@ -119,10 +142,25 @@ def main():
     print(f"[sberquad-eval] {len(questions)} questions over {len(docs)} unique passages "
           f"(some questions share a passage, as in the source dataset)", flush=True)
 
-    result = evaluate(docs, questions, k=args.k)
-    print(f"[sberquad-eval] recall@{args.k} = {result[f'recall_at_{args.k}']:.3f}   "
+    embed_fns = None
+    label = "BM25-only"
+    if args.embed_model:
+        from service.embed import make_embedder
+        embed_fns = make_embedder(args.embed_model)
+        label = f"hybrid BM25+dense ({args.embed_model})"
+
+    rerank_fn = None
+    if args.reranker_model:
+        from sentence_transformers import CrossEncoder
+        ce = CrossEncoder(args.reranker_model)
+        rerank_fn = lambda q, texts: ce.predict([(q, t) for t in texts])
+        label += f" + reranker ({args.reranker_model})"
+
+    result = evaluate(docs, questions, k=args.k, embed_fns=embed_fns, rerank_fn=rerank_fn)
+    print(f"[sberquad-eval] recall@1 = {result['recall_at_1']:.3f}   "
+          f"recall@{args.k} = {result[f'recall_at_{args.k}']:.3f}   "
           f"MRR = {result['mrr']:.3f}   (n={result['n_questions']}, "
-          f"{result['n_unique_passages']} unique passages, BM25-only)", flush=True)
+          f"{result['n_unique_passages']} unique passages, {label})", flush=True)
 
 
 if __name__ == "__main__":

@@ -108,12 +108,53 @@ RU lever switched off, which is the fair generic-default comparison point).
 recall@3/MRR methodology was run against **SberQuAD** (Sberbank/DeepPavlov's public Russian
 reading-comprehension benchmark, arXiv:1912.09723) — a dataset nobody at this project authored,
 fetched live from its HF dataset (`kuznetsoffandrey/sberquad`, validation split). Full split: **5,036
-questions over 3,971 unique passages, recall@3 = 0.961, MRR = 0.937, BM25-only** (the shipped
-default; dense/hybrid wasn't installed in this environment and would only be expected to help, not
-hurt — this is a conservative reading, not an inflated one). Honest caveats: retrieval-only (no
-generation/LLM evaluated here); SberQuAD's paragraphs are shorter and more topically distinct than a
-typical customer's real corpus, so this measures the retriever's baseline competence on a recognized
-public benchmark, not a claim that production recall matches 0.961 on every customer's content.
+questions over 3,971 unique passages, recall@1 = 0.910, recall@3 = 0.961, MRR = 0.937, BM25-only**
+(the shipped default). Cross-checked against RusBEIR's own independently-published BM25 baseline on
+this exact dataset (Recall@10 = 96.47, arXiv:2504.12879) — our recall@3 lands in the same range,
+which is itself a useful sanity check that this isn't a broken or cherry-picked measurement. Honest
+caveats: retrieval-only (no generation/LLM evaluated here); SberQuAD's paragraphs are shorter and more
+topically distinct than a typical customer's real corpus, so this measures the retriever's baseline
+competence on a recognized public benchmark, not a claim that production recall matches these numbers
+on every customer's content.
+
+**Pushing past this ceiling — what actually moves the needle (2026-07-22 experiment pass, same
+script + `--embed-model`/`--reranker-model` flags added):** recall@3 was already near-ceiling above,
+so a stricter recall@1 (0.910, meaning ~9% of questions don't retrieve their own gold passage FIRST)
+was added to have headroom to actually detect an improvement, then several real candidate fixes were
+measured, not assumed:
+
+- **Hybrid BM25+dense, current shipped embedder** (`paraphrase-multilingual-MiniLM-L12-v2`, n=500
+  subset): recall@1 **0.856** vs BM25-only's **0.966** on the same subset — hybrid retrieval
+  *measurably hurts* here. This reproduces `spike/atlanty_embedder_ab.py`'s tiny-scale (n=10) internal
+  finding at real external scale (n=500) — strong confirmation, not a fluke.
+- **Hybrid BM25+dense, `intfloat/multilingual-e5-large`** (RusBEIR's own reported top performer, same
+  n=500 subset): recall@1 **0.964**, recall@3 **0.990**, MRR **0.978** — statistically tied with
+  BM25-only (0.966/0.990/0.978), i.e. no measurable gain, at ~10x the RAM (2.24GB vs 0.22GB) and
+  materially slower indexing. **Verdict: for this class of RU factoid retrieval, no tested embedder
+  beats plain BM25 by a measurable margin — the earlier "keep MiniLM, bigger embedders don't help"
+  call holds up at 50x the scale.**
+- **Cross-encoder reranking (`BAAI/bge-reranker-v2-m3`, the model RusBEIR itself uses, and separately
+  the shipped FlashRank default)**: **inconclusive** — both took over 15 minutes of CPU time for just
+  100 questions in this sandboxed dev environment and were stopped rather than left to run indefinitely.
+  No quality number was obtained. This is itself a real, actionable finding: cross-encoder reranking is
+  not a free lunch even when it might help quality, and its actual latency needs measuring on the real
+  target VM (not a generic sandbox box) before being enabled — exactly the same "measure on real
+  hardware, don't assume" gap already flagged for decode throughput elsewhere in this document.
+- **Where the remaining ~5-9% of misses actually come from** (manual review of 12 sampled top-1
+  misses out of 114/2000 on a larger SberQuAD slice): the large majority are **same-source-document
+  near-duplicates** — e.g. two different paragraphs of the same Wikipedia article on trolleybuses, or
+  steam-engine improvements, competing on shared vocabulary, with the gold passage typically still
+  ranked 2nd or 3rd (not absent). A minority are genuinely vague/short questions with little retrievable
+  specificity. **Neither failure mode is fixed by a better embedder or reranker** — the former is a
+  structural property of Wikipedia-style corpora built from multi-paragraph articles (much less common
+  in a real customer's FAQ/knowledge-base corpus, where documents are usually topically self-contained),
+  and the latter is closer to an inherent question-answerability limit than a retrieval defect.
+
+**Reading:** the retrieval ceiling for this class of problem (RU factoid QA over a well-formed corpus)
+looks like it's already close to being reached with the current BM25-only design — the honest lever
+left untried here (a RU-native embedder like `ai-forever/FRIDA`, not available through fastembed's
+supported-model list and untested this pass) and the reranker latency question are the two concrete
+follow-ups, not "try yet another generic multilingual embedder."
 
 **Cost/autonomy vs a cloud API, computed not asserted (`calc/cost_model.py`, 2026-07-22):** the design
 doc's stated benefit of self-hosting is "no per-token cost, predictable fixed hardware cost" — true, but
@@ -159,6 +200,13 @@ customer alone clearing 21K/month.
    **First and only gating deliverable:** the make-or-break *>RAM, real-model, interactive, no-swap
    vs dense* measurement. Until that exists, the systems thesis is unproven and the framing must
    stay "engineering to serve the product," not "new systems research."
+   **New 2026-07-22 lead to fold in:** TurboQuant (Zandieh et al., ICLR 2026, arXiv:2504.19874) —
+   online KV-cache vector quantization (Walsh-Hadamard rotation + Lloyd-Max codebook), reported
+   3-4 bit/dim, ~4.6x K-cache compression at <10% quality/latency overhead, with existing CPU-only
+   community ports for llama.cpp (unvalidated by us — not yet run against this project's own
+   sparse-KV patch; a concrete candidate to compose with query-aware eviction rather than a
+   replacement for it, since TurboQuant compresses per-entry size while sparse-KV reduces entry
+   *count* — the two address different axes of the same budget).
 
 **SHELVE** (code retained as record; stop investing):
 - **`swarm/`** (consistent-hash ring, TLS, HMAC, DiLoCo, Sybil) — a solved, heavily-contested space,
