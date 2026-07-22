@@ -147,3 +147,46 @@ def test_rate_limit_rejects_excess_requests_per_window():
     codes = [client.post("/chat", json={"question": "когда митап"}).status_code
              for _ in range(3)]
     assert codes == [200, 200, 429]      # 3rd request in the same minute is rejected
+
+
+def test_status_never_requires_auth_and_starts_at_zero():
+    app = create_app(store=build_index(_docs()), stream_fn=lambda s, c, q, m: iter(["ok"]),
+                     cfg=RagConfig(api_key="secret123"))
+    r = TestClient(app).get("/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total_requests"] == 0 and body["errors"] == 0
+    assert body["cache_hit_rate"] is None and body["avg_latency_s"] is None
+
+
+def test_status_counts_chat_requests_cache_hits_and_errors():
+    store = build_index(_docs())
+    fake_stream = lambda s, c, q, m: iter(["Ответ."])
+    cache = SemanticCache(_emb, threshold=0.9)
+    cache.put("когда митап и кто спикер", "Готовый ответ.", [])
+    app = create_app(store=store, stream_fn=fake_stream, cache=cache)
+    client = TestClient(app)
+
+    client.post("/chat", json={"question": "когда митап спикер"})   # cache hit
+    client.post("/chat", json={"question": "что-то другое про клуб"})  # miss -> generates
+
+    def boom(s, c, q, m):
+        raise RuntimeError("down")
+        yield  # pragma: no cover
+    app2 = create_app(store=store, stream_fn=boom)
+    TestClient(app2).post("/chat", json={"question": "привет"})     # error
+
+    s1 = client.get("/status").json()
+    assert s1["total_requests"] == 2 and s1["cache_hits"] == 1
+    assert s1["cache_hit_rate"] == 0.5 and s1["errors"] == 0
+
+    s2 = TestClient(app2).get("/status").json()
+    assert s2["errors"] == 1
+
+
+def test_dashboard_renders_html_with_status_values():
+    app = create_app(store=build_index(_docs()), stream_fn=lambda s, c, q, m: iter(["ok"]))
+    r = TestClient(app).get("/dashboard")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    assert "Status" in r.text and "Total requests" in r.text
