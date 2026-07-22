@@ -85,11 +85,58 @@ stack (`RC_KV_DISK` + `RC_KV_TOPK` + maintained bounds) co-runs correctly (same
   eviction). Realising a measured bounded-RAM `>RAM` context needs explicit cold-page
   eviction + a real `>RAM` run.
 
+## Verified compatible with current llama.cpp + Qwen3.5/Bonsai-27B hybrid arch (2026-07-21)
+
+Checked whether this patch (cut against `72874f55...`) still applies to **current**
+llama.cpp, motivated by PrismML's Bonsai-27B release (`general.architecture=qwen35`
+in its GGUF, confirmed via a header-only range-fetch — no full weight download):
+a 64-layer hybrid, **16 classic-attention + 48 Gated-DeltaNet** (SSM-style fixed
+state, doesn't grow with context), quantized to `GGML_TYPE_Q1_0`/`Q2_0`.
+
+- `LLM_ARCH_QWEN35` + `GGML_TYPE_Q1_0`/`Q2_0` are **already in mainline** (verified
+  in the llama.cpp vendored inside `llama-cpp-python==0.3.34`, released 2026-07-12) —
+  **no PrismML fork needed** to load Bonsai's weights.
+- `git apply` / `patch -p1` of this patch against that vendored tree succeeds with
+  only line-offset shifts, no rejects.
+- **Full `cmake --build` succeeded** (`-DLLAMA_CURL=OFF -DGGML_NATIVE=OFF`, target
+  `llama-app`) — the patched `llama-graph.cpp`/`llama-kv-cache.cpp` compile clean
+  against the current codebase, not just text-apply. `strings` on the resulting
+  `libllama.so` confirms both the patch's env vars (`RC_KV_TOPK`, `RC_KV_KFRAC`,
+  `RC_KV_MAINTAIN`, ...) and the `qwen35`/`qwen35moe` arch-name literals are
+  present in the compiled binary.
+- **Runtime, on the REAL model (`Bonsai-27B-Q1_0.gguf`, 3.8 GB, downloaded and run —
+  not simulated):** the op **does fire** on qwen35's 16 attention layers —
+  `RC_KV_STATS=1` prints real selectivity numbers (33–36% attended per query head,
+  46–53% KV bytes moved vs dense at a nominal `RC_KV_KFRAC=0.10`, over a ~250-260
+  token context; higher than the 10.7%/29% measured on Qwen2.5-0.5B because the
+  sink+recent-window floors are a bigger fraction of a *short* context — same
+  mechanism, different regime). The 48 DeltaNet layers are untouched by the op
+  (as expected — they don't call `build_attn_mha`), so only 16/64 layers have a
+  growing KV to sparsify in the first place: a smaller share of the model benefits
+  than on a fully-dense model.
+- **Correctness — measured, with an honest caveat this repo's earlier (Qwen2.5-0.5B,
+  non-reasoning, greedy) spike did NOT have to face:** on the same NIAH prompt
+  (`important fact: the access code for project meridian is 48213`), dense decode
+  and the sparse-KV-patched decode **both correctly retrieve/state `48213`**
+  (dense states it explicitly mid-reasoning at `-n 150/200`; sparse states it
+  directly as the final answer at `-n 16/40`) — but, unlike the earlier spike,
+  **the two decodes are NOT byte-identical**, even at `--temp 0 --seed 42`. Bonsai
+  is a *reasoning* model (`<think>...</think>` chain-of-thought); a sparse
+  attention selection that isn't a strict superset of dense's attended set can
+  perturb early logits enough to send greedy decoding down a different (still
+  factually correct, here) reasoning path — the classic autoregressive
+  butterfly effect, not a bug in the op. **Practical honest reading:** the op's
+  correctness guarantee ("same answer as dense") demonstrated on Qwen2.5-0.5B does
+  NOT automatically transfer to reasoning models — verify per-model, not just
+  per-architecture, before trusting sparse-KV output on a CoT model.
+
 ## Apply + build + run
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 git checkout 72874f559c598b8f89fbb24864868337cf5afb4c      # base the patch was cut against
+# (verified 2026-07-21 to ALSO apply + compile clean against current master /
+#  the llama.cpp vendored in llama-cpp-python==0.3.34 — see note above)
 git apply /path/to/ram-crusher/native/llamacpp-sparse-kv.patch
 # build with zig (no MSVC/cmake needed beyond pip): see ram-crusher/native/build_llamacpp.sh
 ZIG=$(command -v zig) LLAMA_CPP=$PWD sh /path/to/ram-crusher/native/build_llamacpp.sh

@@ -1,6 +1,6 @@
 import math
 import pytest
-from calc.ram_crusher_model import (ModelProfile, kv_cache_bytes,
+from calc.ram_crusher_model import (ModelProfile, kv_cache_bytes, kv_growing_bytes_per_token,
                                      bytes_per_step, tokens_per_second, StepBytes,
                                      Tier, place_in_tiers, GiB)
 
@@ -26,6 +26,41 @@ def test_streaming_state_model_does_not_grow_with_n():
                      dtype_bytes=2.0, weight_bytes=3e9, kv_state_bytes=8e6)
     assert kv_cache_bytes(m, n_tokens=1_000) == kv_cache_bytes(m, n_tokens=10_000_000)
     assert kv_cache_bytes(m, n_tokens=5_000) == pytest.approx(8e6)
+
+
+def _hybrid_bonsai_like():
+    # shape from prism-ml/Bonsai-27B-gguf GGUF metadata (general.architecture=qwen35):
+    # 64 blocks total, 16 classic-attention (GQA 24q/4kv, head_dim 64), 48 Gated-DeltaNet
+    # (fixed recurrent state, doesn't grow with n_tokens). kv_state_bytes is a stand-in
+    # total for the 48 SSM layers' fixed per-sequence state.
+    return ModelProfile(name="bonsai-27b-like", n_layers=64, n_attn_layers=16,
+                        n_kv_heads=4, head_dim=64, dtype_bytes=2.0,
+                        weight_bytes=6e9, kv_state_bytes=50e6)
+
+
+def test_hybrid_kv_cache_bytes_is_fixed_ssm_plus_growing_attention():
+    m = _hybrid_bonsai_like()
+    # growing part uses n_attn_layers (16), NOT n_layers (64)
+    growing_per_tok = 2 * 16 * 4 * 64 * 2.0
+    assert kv_growing_bytes_per_token(m) == pytest.approx(growing_per_tok)
+    assert kv_cache_bytes(m, n_tokens=1000) == pytest.approx(50e6 + growing_per_tok * 1000)
+    # the fixed SSM state is present even at n_tokens=0-ish (constant floor)
+    assert kv_cache_bytes(m, n_tokens=1) == pytest.approx(50e6 + growing_per_tok)
+
+
+def test_hybrid_kv_cache_bytes_scales_only_the_attention_part_with_n_tokens():
+    m = _hybrid_bonsai_like()
+    small = kv_cache_bytes(m, n_tokens=1000)
+    big = kv_cache_bytes(m, n_tokens=1_000_000)
+    growing_per_tok = kv_growing_bytes_per_token(m)
+    # the delta between two lengths is purely the growing term (fixed state cancels out)
+    assert big - small == pytest.approx(growing_per_tok * (1_000_000 - 1000))
+
+
+def test_n_attn_layers_defaults_to_n_layers_for_classic_dense_models():
+    m = ModelProfile(name="dense", n_layers=32, n_kv_heads=8, head_dim=128,
+                     dtype_bytes=2.0, weight_bytes=14e9)
+    assert m.n_attn_layers == 32
 
 
 def test_active_weight_bytes_defaults_to_weight_bytes():
