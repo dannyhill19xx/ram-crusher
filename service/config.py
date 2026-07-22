@@ -81,3 +81,27 @@ class RagConfig:
 
 def make_budget(cfg: RagConfig) -> MemoryBudget:
     return MemoryBudget(ram_budget_bytes=cfg.ram_budget_bytes, model=MODELS[cfg.model_key])
+
+
+def detect_total_ram_bytes() -> int:
+    try:
+        import psutil
+        return int(psutil.virtual_memory().total)
+    except Exception:
+        return 0
+
+
+def auto_budget(total_ram_bytes: int | None = None, model_key: str = "qwen2.5-7b") -> dict:
+    """Size the appliance to the detected box so it 'just works' without hand-tuning: reserve OS +
+    page-cache headroom, fit the model weights, give the rest to the KV context. Returns
+    {ram_budget_bytes, n_ctx, total_ram_bytes}. n_ctx is clamped to [2048, 131072] and a multiple of
+    512. If the weights don't fit the budget, n_ctx floors at 2048 (caller should pick a smaller model)."""
+    total = total_ram_bytes or detect_total_ram_bytes() or int(8 * GB)
+    m = MODELS.get(model_key, MODELS["qwen2.5-7b"])
+    os_headroom = max(int(1.5 * GB), int(0.15 * total))            # OS + page cache room
+    budget = max(int(2 * GB), total - os_headroom)
+    kv_per_tok = 2 * m.n_layers * m.n_kv_heads * m.head_dim * m.dtype_bytes   # GQA-aware bytes/token
+    kv_room = max(0, budget - m.weight_bytes - int(0.5 * GB))      # minus compute-buffer headroom
+    n_ctx = int(kv_room / kv_per_tok) if kv_per_tok else 2048
+    n_ctx = max(2048, min(131072, (n_ctx // 512) * 512))
+    return {"ram_budget_bytes": budget, "n_ctx": n_ctx, "total_ram_bytes": total}
