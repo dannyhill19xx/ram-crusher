@@ -9,8 +9,10 @@ import json
 
 
 def _messages(system, context, question):
-    """system rules + retrieved context as the SYSTEM turn (grounding), the question as USER."""
-    sys = system if not context else f"{system}\n\nКонтекст из базы клуба:\n{context}"
+    """system rules + retrieved context as the SYSTEM turn (grounding), the question as USER.
+    The label here is deliberately generic (no domain/tenant wording) -- domain framing, if a
+    tenant wants any, belongs in their own system_prompt (service/tenant.py), not here."""
+    sys = system if not context else f"{system}\n\nКонтекст:\n{context}"
     return [{"role": "system", "content": sys}, {"role": "user", "content": question}]
 
 

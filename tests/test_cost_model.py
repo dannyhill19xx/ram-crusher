@@ -2,6 +2,8 @@ import pytest
 from calc.cost_model import (vm_monthly_usd, api_cost_per_query_usd,
                              breakeven_queries_per_month,
                              self_hosted_capacity_queries_per_month,
+                             pooled_breakeven_queries_per_month,
+                             max_tenants_within_capacity,
                              HOURS_PER_MONTH)
 
 
@@ -44,3 +46,39 @@ def test_self_hosted_capacity_derates_with_utilization():
     full = self_hosted_capacity_queries_per_month(80, decode_tok_s=6.75, utilization=1.0)
     half = self_hosted_capacity_queries_per_month(80, decode_tok_s=6.75, utilization=0.5)
     assert half == pytest.approx(full * 0.5)
+
+
+def test_pooled_breakeven_divides_volume_needed_by_pool_size():
+    # 4 tenants sharing one VM each need only 1/4 the query volume of a lone
+    # tenant to make self-hosting cheaper than the API for their own traffic.
+    solo = pooled_breakeven_queries_per_month(4, 16, 600, 80, n_tenants=1,
+                                              rate_per_mtok=(3.00, 15.00))
+    pooled = pooled_breakeven_queries_per_month(4, 16, 600, 80, n_tenants=4,
+                                                rate_per_mtok=(3.00, 15.00))
+    assert solo.vm_monthly_usd == pooled.vm_monthly_usd    # same VM, same total cost
+    assert pooled.per_tenant_vm_share_usd == pytest.approx(solo.vm_monthly_usd / 4)
+    assert pooled.queries_per_month_per_tenant == pytest.approx(
+        solo.queries_per_month_per_tenant / 4)
+
+
+def test_pooled_breakeven_matches_solo_breakeven_at_n_tenants_1():
+    solo = breakeven_queries_per_month(4, 16, 600, 80, rate_per_mtok=(3.00, 15.00))
+    pooled = pooled_breakeven_queries_per_month(4, 16, 600, 80, n_tenants=1,
+                                                rate_per_mtok=(3.00, 15.00))
+    assert pooled.queries_per_month_per_tenant == pytest.approx(solo.queries_per_month)
+
+
+def test_pooled_breakeven_rejects_zero_or_negative_tenants():
+    with pytest.raises(ValueError):
+        pooled_breakeven_queries_per_month(4, 16, 600, 80, n_tenants=0)
+
+
+def test_max_tenants_within_capacity_divides_total_capacity_by_per_tenant_volume():
+    capacity = self_hosted_capacity_queries_per_month(80, decode_tok_s=6.75)
+    # 10 tenants each using a tenth of total capacity should fit exactly (floor).
+    per_tenant_volume = capacity / 10
+    assert max_tenants_within_capacity(80, per_tenant_volume, decode_tok_s=6.75) == 10
+
+
+def test_max_tenants_within_capacity_is_zero_for_nonpositive_volume():
+    assert max_tenants_within_capacity(80, 0, decode_tok_s=6.75) == 0

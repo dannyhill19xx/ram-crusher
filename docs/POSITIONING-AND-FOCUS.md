@@ -102,6 +102,19 @@ it isolates the RU-tuning delta, not a claim about any specific competing framew
 (no LangChain/LlamaIndex dependency was run here — "naive" is this project's own primitives with every
 RU lever switched off, which is the fair generic-default comparison point).
 
+**Independent validation, not just internal ablation (`spike/sberquad_retrieval_eval.py`,
+2026-07-22):** every recall@3 number above is measured against content this project wrote itself
+(the Atlanty-shaped corpus, real or synthetic). To check "is this just your own eval?", the same
+recall@3/MRR methodology was run against **SberQuAD** (Sberbank/DeepPavlov's public Russian
+reading-comprehension benchmark, arXiv:1912.09723) — a dataset nobody at this project authored,
+fetched live from its HF dataset (`kuznetsoffandrey/sberquad`, validation split). Full split: **5,036
+questions over 3,971 unique passages, recall@3 = 0.961, MRR = 0.937, BM25-only** (the shipped
+default; dense/hybrid wasn't installed in this environment and would only be expected to help, not
+hurt — this is a conservative reading, not an inflated one). Honest caveats: retrieval-only (no
+generation/LLM evaluated here); SberQuAD's paragraphs are shorter and more topically distinct than a
+typical customer's real corpus, so this measures the retriever's baseline competence on a recognized
+public benchmark, not a claim that production recall matches 0.961 on every customer's content.
+
 **Cost/autonomy vs a cloud API, computed not asserted (`calc/cost_model.py`, 2026-07-22):** the design
 doc's stated benefit of self-hosting is "no per-token cost, predictable fixed hardware cost" — true, but
 "fixed" isn't automatically "cheaper"; it's cheaper only above a break-even query volume, which nobody
@@ -117,6 +130,22 @@ defensible reason (matches the RU-sovereignty positioning throughout this doc), 
 design doc's phrasing implied. Cost parity only favors self-hosting at genuinely high volume, or with a
 cheaper/faster model than the measured 6.75 tok/s 7B baseline (itself measured on the dev box, not yet
 re-measured on the actual Zen4 production VM — an existing open item, see Gap 1's phase-0 latency note).
+
+**Multi-tenant pooling widens who the break-even applies to (`calc/cost_model.py`
+`pooled_breakeven_queries_per_month`/`max_tenants_within_capacity`, 2026-07-22):** the ~21K/month
+break-even above assumes ONE tenant alone justifies the whole VM. Since `service/tenant.py` lets several
+customers share one running sidecar (one model instance, isolated indexes), N tenants can split the same
+$62.82/month fixed cost N ways — at N=4, each tenant's own break-even drops to **~5.2K queries/month**
+(~175/day); at N=8, **~2.6K/month** (~85/day). This is arithmetic, not a new capacity: the pool's
+*combined* break-even volume is unchanged (still ~21K/month total) — pooling doesn't create cheaper
+compute, it lets several small customers, none of whom alone would justify self-hosting, jointly clear the
+same bar. The binding constraint is the single-flight decode-bound capacity ceiling
+(`self_hosted_capacity_queries_per_month`, ~222K queries/month at the measured 6.75 tok/s baseline) — at
+these break-even volumes there's roughly 10x headroom before that ceiling matters, so it isn't the limiter
+until well past N=10 tenants each running at their own break-even simultaneously. **Practical reading:**
+the earlier "narrow break-even window" concern (single large client only) is less of a blocker than it
+looked — the realistic go-to-market path is several small-to-mid customers on one shared VM, not one
+customer alone clearing 21K/month.
 
 ---
 
