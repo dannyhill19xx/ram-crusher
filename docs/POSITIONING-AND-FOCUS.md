@@ -91,6 +91,17 @@ arXiv paper: the **Russian long-context RAG vertical** (RU tokenizer fertility m
 hybrid BM25+dense retrieval measured recall@3 0.75→1.00, public-content ETL with an ACL/privacy
 gate, swappable inproc/llama-server/ollama backend, the whole service in `service/`).
 
+**Measured against a generic baseline, not just internal ablation (`spike/atlanty_vs_naive_baseline_eval.py`,
+2026-07-22):** the prior recall@3 numbers above compare RAM Crusher's own configs against each other
+(BM25-only vs hybrid vs +reranker) — all of them still get the RU-specific chunk anchors and content
+shaping. Isolating what the RU-specific tuning (contextual chunk anchors, RU-stemmed BM25, hybrid
+BM25+dense, event/community intent routing) buys over what an out-of-the-box LangChain/LlamaIndex-style
+default retriever would do on the SAME content and the SAME 10-query hard set: **naive recall@3 0.70 /
+MRR 0.68 → sovereign 1.00 / 0.90**. Small n (10 queries, one corpus) — real, not a generalization claim;
+it isolates the RU-tuning delta, not a claim about any specific competing framework's exact numbers
+(no LangChain/LlamaIndex dependency was run here — "naive" is this project's own primitives with every
+RU lever switched off, which is the fair generic-default comparison point).
+
 ---
 
 ## Gap 3 — Five projects for one person → **Focus. (Closed, decision.)**
