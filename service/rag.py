@@ -1,29 +1,18 @@
 """RAG glue: retrieve (BM25, Cyrillic-fixed) -> domain filter + fresh boost ->
 KnapsackPolicy pack under a SMALL budget (fast TTFT) -> assemble prompt + links.
 Reuses ramcrusher components (store/retriever/policy/window); NOT Engine.answer
-(which is non-streaming). v1 is BM25-only (dense/embeddings deferred to save RAM)."""
-import re
+(which is non-streaming). v1 is BM25-only (dense/embeddings deferred to save RAM).
 
+This module is domain-agnostic by design: it knows nothing about any customer's
+`kind` vocabulary, schema, or persona. A customer's own vocabulary (e.g. "event"/
+"community" intent boosting) is supplied as `intent_rules` at call time by their
+tenant config (service/tenant.py) or their integration adapter (integrations/) --
+never hardcoded here. That's the product boundary: this engine is what every
+tenant shares; anything domain-specific lives in the caller."""
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
 
-# Event-category / temporal intent. For "какие мероприятия / афиша / что предстоит" the user
-# wants EVENTS, but a community's constitution often out-scores an event on the word "мероприятия"
-# (VM finding). When this fires we float kind=event chunks to the top so the flagship query
-# doesn't return a community (and doesn't abstain).
-_EVENT_INTENT = re.compile(r"мероприят|событи|афиш|анонс|предстоящ|куда\s+(сходить|пойти)", re.I)
-# Community intent: "расскажи про сообщество/КВК X" wants the community, not its events/posts.
-_COMMUNITY_INTENT = re.compile(r"сообществ|\bквк\b|что за (клуб|сообществ)|про сообществ", re.I)
-
-SYSTEM_PROMPT = (
-    "Ты — Atlanty GPT, комьюнити-менеджер бизнес-клуба «Атланты». "
-    "Отвечай СТРОГО на русском языке, кратко (1–3 предложения), простым текстом. "
-    "Используй ТОЛЬКО факты из контекста ниже. Не добавляй ничего от себя и не рассуждай "
-    "сверх этих фактов — закончи ответ сразу после них. "
-    "Если ответа в контексте нет — сообщи, что в базе клуба нет информации по этому вопросу. "
-    "Без хэштегов, эмодзи, повторов и служебных пометок."
-)
 _WORDS = lambda s: len(s.split())          # word-count token proxy (llama.cpp enforces n_ctx)
 _policy = KnapsackPolicy()
 
@@ -55,12 +44,20 @@ def _fresh_boost(chunk, score):
 
 
 def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_tokens,
-                      reranker=None, retrieve_k=20, rerank_top=5, rerank_min_score=None):
+                      reranker=None, retrieve_k=20, rerank_top=5, rerank_min_score=None,
+                      intent_rules=()):
     """Return (prompt, links). Retrieve WIDE (BM25, retrieve_k), optionally rerank and keep
     only the top `rerank_top` (shrinks the prompt -> cuts prefill/TTFT), then knapsack-pack
     under the token budget. `rerank_min_score` (if set) DROPS reranked chunks below that
     cross-encoder score — weak/irrelevant chunks are removed, and if none survive the context
-    is empty so the model abstains ("нет информации"). `domain` = domain_id to keep (empty=all)."""
+    is empty so the model abstains ("нет информации"). `domain` = domain_id to keep (empty=all).
+
+    `intent_rules`: an optional sequence of objects with `.pattern` (a compiled `re.Pattern`)
+    and `.kind` attributes (service.tenant.IntentRule), tenant-supplied — if the query matches
+    a rule's pattern, chunks of that `kind` float above equally/near-relevant chunks of other
+    kinds (a query-aware classifier, cheaper than a second model call). Empty by default: a
+    tenant with no domain-specific `kind` vocabulary
+    just doesn't pass any, and retrieval falls back to pure relevance order."""
     scored = store.retrieve_scored(question, k=retrieve_k)
     domain_set = set(domain or [])
     surviving = []                                   # [(chunk, relevance_score)]
@@ -71,10 +68,10 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
             continue
         surviving.append((chunk, sc))
 
-    # Query-intent routing: float the kind the user is asking about (events / communities) above
-    # equally/near-relevant chunks of other kinds. Sovereign equivalent of QuePasa's query classifier.
+    # Query-intent routing: float the kind the user is asking about above equally/near-relevant
+    # chunks of other kinds -- the rules themselves are tenant-supplied, not hardcoded here.
     q = question or ""
-    boost_kind = "event" if _EVENT_INTENT.search(q) else ("community" if _COMMUNITY_INTENT.search(q) else None)
+    boost_kind = next((rule.kind for rule in intent_rules if rule.pattern.search(q)), None)
     _order = (lambda p: ((p[0].kind == boost_kind) if boost_kind else False, p[1]))
 
     if reranker is not None and surviving:            # cross-encoder rerank -> threshold -> top few

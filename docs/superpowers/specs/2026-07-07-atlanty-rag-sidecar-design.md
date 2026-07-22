@@ -1,5 +1,12 @@
 # Atlanty RAG Sidecar — Design Spec
 
+> **Superseded (2026-07-22):** the direct-Postgres-coupled architecture described
+> below moved out of `service/` (the core product) into `integrations/atlanty/`
+> during the multi-tenancy refactor, so customers integrate by pushing documents
+> into a generic API rather than us reaching into their DB. This doc is kept as a
+> historical record of the original design; see `service/tenant.py` and
+> `integrations/atlanty/` for the current architecture.
+
 **Date:** 2026-07-07
 **Client:** Atlanty (business club "Атланты"), consumer `mp-core-api` (.NET 9, clean architecture).
 **Author:** RAM Crusher team.

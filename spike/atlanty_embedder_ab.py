@@ -5,7 +5,7 @@ query set. Pick the best that fits the swap=0 RAM budget.
 Run: PYTHONIOENCODING=utf-8 python -m spike.atlanty_embedder_ab
 """
 from spike.atlanty_retrieval_eval import CORPUS, GOLD, _order, _score
-from service.etl import build_docs
+from integrations.atlanty.etl import build_docs
 from service.rag import build_index
 
 CANDIDATES = [

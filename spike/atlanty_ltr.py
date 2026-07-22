@@ -14,7 +14,7 @@ from sklearn.ensemble import GradientBoostingClassifier
 
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, make_stemmer
-from service.etl import build_docs
+from integrations.atlanty.etl import build_docs
 from service.embed import make_embedder
 from spike.atlanty_retrieval_eval import CORPUS, GOLD
 
