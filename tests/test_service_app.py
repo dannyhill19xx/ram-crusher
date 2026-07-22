@@ -1,6 +1,7 @@
 import json
 from fastapi.testclient import TestClient
 from service.app import create_app
+from service.config import RagConfig
 from service.rag import build_index
 from service.cache import SemanticCache
 
@@ -91,3 +92,101 @@ def test_chat_error_event_when_generation_fails():
     r = TestClient(app).post("/chat", json={"question": "привет"})
     events = _parse_sse(r.text)
     assert any(e["event"] == "error" for e in events)   # caller (.NET) falls back
+
+
+def _auth_app():
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    cfg = RagConfig(api_key="secret123")
+    return create_app(store=store, stream_fn=fake_stream, cfg=cfg)
+
+
+def test_health_never_requires_auth():
+    r = TestClient(_auth_app()).get("/health")
+    assert r.status_code == 200
+
+
+def test_chat_rejects_missing_or_wrong_bearer_token_when_api_key_set():
+    client = TestClient(_auth_app())
+    r = client.post("/chat", json={"question": "когда митап"})
+    assert r.status_code == 401
+
+    r = client.post("/chat", json={"question": "когда митап"},
+                    headers={"Authorization": "Bearer wrong"})
+    assert r.status_code == 401
+
+
+def test_chat_accepts_correct_bearer_token():
+    client = TestClient(_auth_app())
+    r = client.post("/chat", json={"question": "когда митап"},
+                    headers={"Authorization": "Bearer secret123"})
+    assert r.status_code == 200
+
+
+def test_reindex_also_requires_auth_when_api_key_set():
+    client = TestClient(_auth_app())
+    assert client.post("/reindex").status_code == 401
+    r = client.post("/reindex", headers={"Authorization": "Bearer secret123"})
+    assert r.status_code == 200
+
+
+def test_auth_disabled_by_default_when_no_api_key_configured():
+    # RagConfig() default (api_key="") -- matches every pre-existing test in this file
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    app = create_app(store=store, stream_fn=fake_stream, cfg=RagConfig())
+    r = TestClient(app).post("/chat", json={"question": "когда митап"})
+    assert r.status_code == 200          # no Authorization header needed
+
+
+def test_rate_limit_rejects_excess_requests_per_window():
+    store = build_index(_docs())
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    cfg = RagConfig(rate_limit_per_min=2)
+    client = TestClient(create_app(store=store, stream_fn=fake_stream, cfg=cfg))
+    codes = [client.post("/chat", json={"question": "когда митап"}).status_code
+             for _ in range(3)]
+    assert codes == [200, 200, 429]      # 3rd request in the same minute is rejected
+
+
+def test_status_never_requires_auth_and_starts_at_zero():
+    app = create_app(store=build_index(_docs()), stream_fn=lambda s, c, q, m: iter(["ok"]),
+                     cfg=RagConfig(api_key="secret123"))
+    r = TestClient(app).get("/status")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total_requests"] == 0 and body["errors"] == 0
+    assert body["cache_hit_rate"] is None and body["avg_latency_s"] is None
+
+
+def test_status_counts_chat_requests_cache_hits_and_errors():
+    store = build_index(_docs())
+    fake_stream = lambda s, c, q, m: iter(["Ответ."])
+    cache = SemanticCache(_emb, threshold=0.9)
+    cache.put("когда митап и кто спикер", "Готовый ответ.", [])
+    app = create_app(store=store, stream_fn=fake_stream, cache=cache)
+    client = TestClient(app)
+
+    client.post("/chat", json={"question": "когда митап спикер"})   # cache hit
+    client.post("/chat", json={"question": "что-то другое про клуб"})  # miss -> generates
+
+    def boom(s, c, q, m):
+        raise RuntimeError("down")
+        yield  # pragma: no cover
+    app2 = create_app(store=store, stream_fn=boom)
+    TestClient(app2).post("/chat", json={"question": "привет"})     # error
+
+    s1 = client.get("/status").json()
+    assert s1["total_requests"] == 2 and s1["cache_hits"] == 1
+    assert s1["cache_hit_rate"] == 0.5 and s1["errors"] == 0
+
+    s2 = TestClient(app2).get("/status").json()
+    assert s2["errors"] == 1
+
+
+def test_dashboard_renders_html_with_status_values():
+    app = create_app(store=build_index(_docs()), stream_fn=lambda s, c, q, m: iter(["ok"]))
+    r = TestClient(app).get("/dashboard")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    assert "Status" in r.text and "Total requests" in r.text
