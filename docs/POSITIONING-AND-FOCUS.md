@@ -102,6 +102,22 @@ it isolates the RU-tuning delta, not a claim about any specific competing framew
 (no LangChain/LlamaIndex dependency was run here — "naive" is this project's own primitives with every
 RU lever switched off, which is the fair generic-default comparison point).
 
+**Cost/autonomy vs a cloud API, computed not asserted (`calc/cost_model.py`, 2026-07-22):** the design
+doc's stated benefit of self-hosting is "no per-token cost, predictable fixed hardware cost" — true, but
+"fixed" isn't automatically "cheaper"; it's cheaper only above a break-even query volume, which nobody
+had computed. Real sourced inputs: Yandex Cloud compute ($0.008996/vCPU-hour, $0.003129/GB RAM-hour) →
+a 4 vCPU/16 GB VM is **$62.82/month fixed**, vs Claude API's per-token marginal cost (Sonnet 5 $3/$15,
+Haiku 4.5 $1/$5 per MTok). At a realistic short-answer query (~600 input / ~80 output tokens, matching
+`RAG_CONTEXT_TOKENS=448` + the "1–3 sentences" system prompt), **break-even is ~21K queries/month vs
+Sonnet 5, ~63K/month vs Haiku 4.5** — a business-club chatbot's realistic volume (dozens–low-hundreds/day)
+sits well *below* that, further pushed down by the semantic answer cache absorbing repeat questions.
+**Honest reading: at current realistic scale, self-hosting is not the cheaper option on pure compute
+cost — the driver is data sovereignty (no third-party data exposure), not cost savings.** That's a real,
+defensible reason (matches the RU-sovereignty positioning throughout this doc), just not the one the
+design doc's phrasing implied. Cost parity only favors self-hosting at genuinely high volume, or with a
+cheaper/faster model than the measured 6.75 tok/s 7B baseline (itself measured on the dev box, not yet
+re-measured on the actual Zen4 production VM — an existing open item, see Gap 1's phase-0 latency note).
+
 ---
 
 ## Gap 3 — Five projects for one person → **Focus. (Closed, decision.)**
