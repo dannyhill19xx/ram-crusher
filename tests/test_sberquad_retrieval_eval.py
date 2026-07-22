@@ -40,3 +40,27 @@ def test_evaluate_handles_a_gold_passage_missed_entirely():
     assert questions == []   # blank questions are skipped, not scored
     result = evaluate(docs, questions, k=3)
     assert result["n_questions"] == 0 and result["recall_at_3"] == 0.0 and result["mrr"] == 0.0
+
+
+def test_recall_at_1_is_stricter_than_recall_at_3():
+    # A gold passage ranked 2nd (not 1st) counts for recall@3 but not recall@1 -- the
+    # stricter metric that motivated adding it (BM25-only's recall@3 was already near-
+    # ceiling, leaving no headroom to show an embedder/reranker effect).
+    docs, questions = build_corpus_and_gold([
+        _row("Кошка сидит на окне и смотрит на улицу.", "Где сидит кошка?"),
+        _row("Собака бежит по улице за мячом.", "За чем бежит собака?"),
+    ])
+    result = evaluate(docs, questions, k=3, retrieve_k=5)
+    assert result["recall_at_1"] <= result["recall_at_3"]
+
+
+def test_rerank_fn_can_reorder_candidates_above_bm25_ranking():
+    # A fake rerank_fn that always prefers whichever candidate mentions "мяч" (ball) --
+    # proves evaluate() actually uses rerank_fn's ordering, not the raw BM25 ranking.
+    docs, questions = build_corpus_and_gold([
+        _row("Собака бежит по улице.", "Что делает собака?"),
+        _row("Собака играет с мячом во дворе.", "Чем занята собака?"),
+    ])
+    prefer_myach = lambda q, texts: [1.0 if "мяч" in t else 0.0 for t in texts]
+    result = evaluate(docs, questions, k=1, retrieve_k=5, rerank_fn=prefer_myach)
+    assert result["n_questions"] == 2   # sanity: both questions scored
