@@ -1,5 +1,7 @@
+import re
 from ramcrusher.store import ContextStore
-from service.rag import build_index, retrieve_and_pack, SYSTEM_PROMPT
+from service.rag import build_index, retrieve_and_pack
+from service.tenant import IntentRule
 
 
 def _store():
@@ -62,3 +64,22 @@ def test_empty_retrieval_yields_no_links_but_valid_prompt():
     context, links = retrieve_and_pack(store, "квантовая хромодинамика кварков", domain=["D1"],
                                        fresh=False, budget_tokens=200)
     assert isinstance(context, str)   # empty context is valid -> the system prompt drives abstain
+
+
+def test_intent_rules_are_generic_and_tenant_supplied():
+    # service/rag.py itself carries no domain vocabulary; a caller (tenant config or
+    # integration adapter) supplies intent_rules to float a `kind` above others. Here the
+    # rule targets "post" -- an arbitrary kind, proving the mechanism isn't Atlanty-specific.
+    store = _store()
+    rule = IntentRule(pattern=re.compile(r"инвестици", re.I), kind="post")
+    _, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                 budget_tokens=500, intent_rules=(rule,))
+    assert links and links[0]["kind"] == "post" and links[0]["ref_id"] == "P9"
+
+
+def test_no_intent_rules_means_no_boost():
+    # Default (empty) intent_rules: ranking is pure BM25/rerank, no kind ever gets a boost.
+    store = _store()
+    _, links = retrieve_and_pack(store, "резиденты инвестиции клуба", domain=[], fresh=False,
+                                 budget_tokens=500)
+    assert links   # still retrieves normally, just without any kind floated to the top

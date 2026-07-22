@@ -9,7 +9,7 @@ here it demonstrates the engine on a few chunks.
 Run: PYTHONIOENCODING=utf-8 python -m spike.atlanty_synth_pairs
 """
 from service.config import RagConfig
-from service.etl import build_docs
+from integrations.atlanty.etl import build_docs
 from service.llm import Streamer, make_stream_fn
 from spike.atlanty_retrieval_eval import CORPUS
 

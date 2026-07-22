@@ -4,6 +4,7 @@ from service.app import create_app
 from service.config import RagConfig
 from service.rag import build_index
 from service.cache import SemanticCache
+from service.tenant import Tenant, TenantRegistry
 
 _VOCAB = ["митап", "спикер", "инвестиции", "когда", "клуб"]
 def _emb(t):
@@ -190,3 +191,69 @@ def test_dashboard_renders_html_with_status_values():
     assert r.status_code == 200
     assert "text/html" in r.headers["content-type"]
     assert "Status" in r.text and "Total requests" in r.text
+
+
+def _multi_tenant_client():
+    tenants = TenantRegistry()
+    tenants.register("key-a", Tenant(tenant_id="a", store=build_index([
+        {"text": "Митап по нетворкингу для резидентов в четверг.", "kind": "event",
+         "ref_id": "E1", "domain_id": "D1", "title": "Митап"}])))
+    tenants.register("key-b", Tenant(tenant_id="b", store=build_index([
+        {"text": "Эксперт по инвестициям помогает с раундами.", "kind": "post",
+         "ref_id": "P9", "domain_id": "D2", "title": "Инвестиции"}])))
+    fake_stream = lambda system, context, question, max_tokens: iter(["ok"])
+    app = create_app(stream_fn=fake_stream, tenants=tenants)
+    return TestClient(app), tenants
+
+
+def test_unknown_api_key_rejected_in_multi_tenant_mode():
+    client, _ = _multi_tenant_client()
+    r = client.post("/chat", json={"question": "когда митап"},
+                    headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401
+
+
+def test_missing_bearer_rejected_in_multi_tenant_mode():
+    client, _ = _multi_tenant_client()
+    assert client.post("/chat", json={"question": "когда митап"}).status_code == 401
+
+
+def test_chat_isolated_per_tenant_no_cross_tenant_leakage():
+    client, _ = _multi_tenant_client()
+    ra = client.post("/chat", json={"question": "когда митап"},
+                      headers={"Authorization": "Bearer key-a"})
+    rb = client.post("/chat", json={"question": "инвестиции раунды"},
+                      headers={"Authorization": "Bearer key-b"})
+    links_a = [e for e in _parse_sse(ra.text) if e["event"] == "done"][0]["data"]["links"]
+    links_b = [e for e in _parse_sse(rb.text) if e["event"] == "done"][0]["data"]["links"]
+    assert links_a and all(l["ref_id"] == "E1" for l in links_a)
+    assert links_b and all(l["ref_id"] == "P9" for l in links_b)
+
+
+def test_documents_endpoint_ingests_into_callers_own_tenant_only():
+    client, tenants = _multi_tenant_client()
+    before_b = len(tenants.resolve("key-b").store)
+    r = client.post("/documents", json={"documents": [
+        {"text": "Новый пост про партнёрку.", "kind": "post", "ref_id": "P42",
+         "domain_id": "D1", "title": "Партнёрка"}]},
+        headers={"Authorization": "Bearer key-a"})
+    assert r.status_code == 200
+    assert tenants.resolve("key-a").store.retrieve_scored("партнёрка", k=1)
+    assert len(tenants.resolve("key-b").store) == before_b   # tenant B's index untouched
+
+
+def test_documents_endpoint_requires_auth_in_multi_tenant_mode():
+    client, _ = _multi_tenant_client()
+    r = client.post("/documents", json={"documents": [{"text": "x"}]})
+    assert r.status_code == 401
+
+
+def test_health_reports_tenant_count_in_multi_tenant_mode():
+    client, _ = _multi_tenant_client()
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["tenants"] == 2
+
+
+def test_health_reports_no_tenant_count_in_single_tenant_mode():
+    r = _client().get("/health")
+    assert r.json()["tenants"] is None
