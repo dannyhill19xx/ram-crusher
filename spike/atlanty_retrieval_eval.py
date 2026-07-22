@@ -5,7 +5,7 @@ multilingual reranker + retrieve_and_pack pipeline.
 
 Run: PYTHONIOENCODING=utf-8 python -m spike.atlanty_retrieval_eval
 """
-from service.etl import build_docs
+from integrations.atlanty.etl import build_docs
 from service.rag import build_index, retrieve_and_pack
 
 CORPUS = {

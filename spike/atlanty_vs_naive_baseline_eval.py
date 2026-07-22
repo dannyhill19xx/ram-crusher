@@ -1,6 +1,6 @@
 """Quality vs a NAIVE generic RAG baseline -- the comparison asked for when
 scoping "commercial, competitive with analogs": how much does this project's
-RU-specific engineering (contextual chunk anchors from service/etl.py,
+RU-specific engineering (contextual chunk anchors from integrations/atlanty/etl.py,
 Russian-stemmed BM25, hybrid BM25+dense, event/community intent routing)
 actually buy over what an out-of-the-box LangChain/LlamaIndex-style default
 retriever would do on the SAME content? Same GOLD query set as
@@ -20,7 +20,7 @@ Run: PYTHONIOENCODING=utf-8 python -m spike.atlanty_vs_naive_baseline_eval
 """
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever
-from service.etl import build_docs
+from integrations.atlanty.etl import build_docs
 from service.rag import build_index, retrieve_and_pack
 from spike.atlanty_retrieval_eval import CORPUS, GOLD
 
