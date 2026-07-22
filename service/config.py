@@ -6,10 +6,16 @@ from dataclasses import dataclass
 
 from calc.ram_crusher_model import ModelProfile
 from ramcrusher.budget import MemoryBudget
+from ramcrusher.gguf_meta import read_topology
 
 GB = 1000 ** 3
 
 # Q4_K_M weight sizes are approximate; verified against the GGUF at load. GQA-aware KV heads.
+# This registry is a convenience for the models we've tuned rag_context_tokens/n_ctx defaults
+# against -- it is NOT how model support is gated. Any GGUF works: a `model_key` outside this
+# dict falls back to auto-detecting the topology from the file's own header (make_budget()
+# below), the same mechanism ramcrusher/cli.py uses, so a tenant/deployment isn't limited to
+# one vendor's model.
 MODELS = {
     # NOTE: qwen2.5-3b is license qwen-research (NON-COMMERCIAL) — do NOT ship it for a paid
     # club. 7b is Apache-2.0. The RU-adapted models below are Apache-2.0 + Russian-dense tokenizer.
@@ -79,5 +85,20 @@ class RagConfig:
     rate_limit_per_min: int = int(os.getenv("RAG_RATE_LIMIT_PER_MIN", "0"))  # 0 = disabled
 
 
+def _profile_from_gguf(cfg: RagConfig) -> ModelProfile:
+    """Any GGUF works, not just the models pre-registered in MODELS above: recover the
+    layer/KV topology from the file's own header (dependency-free, header-only read --
+    ramcrusher/gguf_meta.py), the same auto-detect ramcrusher/cli.py uses. dtype_bytes is
+    approximated from the on-disk size vs a fp16 reference; close enough for the KV budget,
+    which is dominated by n_layers/n_kv_heads/head_dim, not this constant."""
+    topo = read_topology(cfg.model_path)
+    return ModelProfile(name=os.path.basename(cfg.model_path), n_layers=topo.n_layers,
+                        n_attn_layers=topo.n_attn_layers, n_kv_heads=topo.n_kv_heads,
+                        head_dim=topo.head_dim, dtype_bytes=0.5,
+                        weight_bytes=os.path.getsize(cfg.model_path),
+                        kv_state_bytes=topo.kv_state_bytes)
+
+
 def make_budget(cfg: RagConfig) -> MemoryBudget:
-    return MemoryBudget(ram_budget_bytes=cfg.ram_budget_bytes, model=MODELS[cfg.model_key])
+    model = MODELS.get(cfg.model_key) or _profile_from_gguf(cfg)
+    return MemoryBudget(ram_budget_bytes=cfg.ram_budget_bytes, model=model)

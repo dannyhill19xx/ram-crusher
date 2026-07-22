@@ -86,3 +86,60 @@ def self_hosted_capacity_queries_per_month(output_tokens: int,
     seconds_per_query = output_tokens / decode_tok_s
     queries_per_hour = (3600 / seconds_per_query) * utilization
     return queries_per_hour * HOURS_PER_MONTH
+
+
+# --- Shared multi-tenant VM economics --------------------------------------
+#
+# service/tenant.py lets several customers share ONE running sidecar (one model
+# instance, isolated indexes/config). That changes the break-even math from
+# the previous section: a single small tenant below the single-tenant
+# break-even volume can still make self-hosting worth it once its SHARE of a
+# pooled VM's fixed cost is compared against the API's marginal cost -- as
+# long as the tenants' COMBINED query volume still fits the box's single
+# decode-bound capacity ceiling (they take turns on the same gen_lock, so
+# throughput is additive across tenants, not per-tenant).
+
+
+@dataclass(frozen=True)
+class PooledBreakEven:
+    n_tenants: int
+    vm_monthly_usd: float             # total VM cost (unchanged by pooling)
+    per_tenant_vm_share_usd: float     # vm_monthly_usd / n_tenants
+    api_cost_per_query_usd: float
+    queries_per_month_per_tenant: float   # break-even volume, PER TENANT, at this pool size
+
+
+def pooled_breakeven_queries_per_month(vcpus: float, ram_gb: float, input_tokens: int,
+                                       output_tokens: int, n_tenants: int,
+                                       rate_per_mtok=CLAUDE_SONNET_5_USD_PER_MTOK
+                                       ) -> PooledBreakEven:
+    """Break-even volume PER TENANT when `n_tenants` customers split one VM's
+    fixed cost evenly. Splitting the cost N ways divides the single-tenant
+    break-even volume by N -- e.g. at n_tenants=4, a tenant only needs 1/4 the
+    query volume of a lone tenant to make self-hosting cheaper than the API
+    for their own traffic. This does NOT check whether the pool's combined
+    volume still fits the box's decode-bound capacity -- pair with
+    max_tenants_within_capacity() for that."""
+    if n_tenants < 1:
+        raise ValueError("n_tenants must be >= 1")
+    vm_cost = vm_monthly_usd(vcpus, ram_gb)
+    per_tenant_share = vm_cost / n_tenants
+    per_query = api_cost_per_query_usd(input_tokens, output_tokens, rate_per_mtok)
+    return PooledBreakEven(
+        n_tenants=n_tenants, vm_monthly_usd=vm_cost, per_tenant_vm_share_usd=per_tenant_share,
+        api_cost_per_query_usd=per_query,
+        queries_per_month_per_tenant=per_tenant_share / per_query if per_query > 0 else float("inf"))
+
+
+def max_tenants_within_capacity(output_tokens: int, queries_per_month_per_tenant: float,
+                                decode_tok_s: float = DECODE_TOK_S,
+                                utilization: float = 1.0) -> int:
+    """How many tenants of `queries_per_month_per_tenant` volume EACH can share
+    one sidecar before their COMBINED traffic exceeds the single-flight
+    decode-bound capacity ceiling (self_hosted_capacity_queries_per_month).
+    Generation is single-flight (service/app.py's gen_lock) -- tenants take
+    turns, so capacity is a shared pool, not per-tenant."""
+    if queries_per_month_per_tenant <= 0:
+        return 0
+    capacity = self_hosted_capacity_queries_per_month(output_tokens, decode_tok_s, utilization)
+    return int(capacity // queries_per_month_per_tenant)
