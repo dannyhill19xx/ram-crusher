@@ -142,13 +142,34 @@ measured, not assumed:
   **Verdict: for this class of RU factoid retrieval, no tested embedder beats plain BM25 by a
   measurable margin — the earlier "keep MiniLM, bigger embedders don't help" call holds up at 50x the
   scale and across three genuinely different embedding approaches.**
-- **Cross-encoder reranking (`BAAI/bge-reranker-v2-m3`, the model RusBEIR itself uses, and separately
-  the shipped FlashRank default)**: **inconclusive** — both took over 15 minutes of CPU time for just
-  100 questions in this sandboxed dev environment and were stopped rather than left to run indefinitely.
-  No quality number was obtained. This is itself a real, actionable finding: cross-encoder reranking is
-  not a free lunch even when it might help quality, and its actual latency needs measuring on the real
-  target VM (not a generic sandbox box) before being enabled — exactly the same "measure on real
-  hardware, don't assume" gap already flagged for decode throughput elsewhere in this document.
+- **Cross-encoder reranking, two different findings that must not be conflated:**
+  - *Large torch cross-encoders* (`BAAI/bge-reranker-v2-m3` — the model RusBEIR itself uses — and
+    `tomaarsen/Qwen3-Reranker-0.6B-seq-cls`): **inconclusive on quality.** Both took 15-20+ minutes
+    of CPU time for just 20-100 questions in this sandboxed dev environment (no GPU) and were
+    stopped. An isolated diagnostic (checked CPU flags: AVX-512/VNNI/BF16 all present; PyTorch
+    reports MKL+MKLDNN available) ruled out "missing hardware acceleration" — these are just
+    large (500M-1B+ param) models doing full forward passes per candidate on CPU, a workload class
+    a GPU-free box can't serve quickly regardless of vendor. No quality verdict for either.
+  - *The shipped FlashRank default* (`ms-marco-MultiBERT-L-12`, ONNX INT8): **conclusive, and bad.**
+    Full run on the n=500 subset: **recall@1 0.084, recall@3 0.276, MRR 0.267** — collapsed from
+    BM25-only's 0.966/0.990/0.978. Along the way, an isolated diagnostic (scoring 6-10 *identical*
+    copies of the same passage in one batched call) found the ONNX scoring is **batch-position
+    sensitive** — identical text got scores from 0.001 to 0.998 purely from its position in the
+    batch. That looked like the likely root cause and was fixed in `service/rerank.py` (score one
+    passage per call instead of batching all candidates in one request — see that file's updated
+    docstring). **The fix did NOT rescue quality**: re-run with the fixed, batch-artifact-free
+    scoring gave recall@1 0.072 / recall@3 0.248 / MRR 0.258 — statistically the same collapse.
+    **Conclusion: the batching bug was real and worth fixing (a corrupted score is wrong regardless
+    of whether it's the dominant effect), but the actual driver is that this specific reranker model
+    is genuinely poor at judging RU factoid relevance** — not a Russian-language-coverage gap (it
+    scored the single obviously-relevant Paris/France pair confidently at ~0.997-0.998) but an
+    inability to correctly discriminate among several plausible RU candidates, exactly the skill
+    this task needs. This is now a scale-confirmed, quantified version of the existing internal
+    finding ("FlashRank hurts Russian", previously measured as 1.00→0.67 on a 10-query set) — at
+    n=500 external data the damage is worse (0.99→0.25), not better. **`RAG_RERANK` should stay off
+    by default; this is not a "needs a bigger box" problem, it's a "this model doesn't work for RU"
+    problem**, and the two untested large cross-encoders remain the only candidates that might
+    actually help, contingent on solving their CPU latency first.
 - **Where the remaining ~5-9% of misses actually come from** (manual review of 12 sampled top-1
   misses out of 114/2000 on a larger SberQuAD slice): the large majority are **same-source-document
   near-duplicates** — e.g. two different paragraphs of the same Wikipedia article on trolleybuses, or
@@ -160,13 +181,15 @@ measured, not assumed:
   and the latter is closer to an inherent question-answerability limit than a retrieval defect.
 
 **Reading:** the retrieval ceiling for this class of problem (RU factoid QA over a well-formed corpus)
-looks like it's already close to being reached with the current BM25-only design. With FRIDA now also
-tested and tied, embedder choice is a closed question for this benchmark — the one concrete follow-up
-still worth chasing is the reranker latency measurement on real target hardware (candidate: the smaller
-Qwen3-Reranker-0.6B, not yet tried, instead of another attempt at the 2026-07-22-measured-too-slow
-bge-reranker-v2-m3), since reranking is the only lever that targets the ACTUAL failure mode found here
-(gold passage already in the top-3, just not ranked first) rather than trying to retrieve something
-that wasn't found at all.
+looks like it's already close to being reached with plain BM25-only. Every lever tried so far — three
+embedders (generic-small, generic-large, RU-native) and the shipped reranker — either ties BM25 or
+actively makes it worse; none has beaten it. That makes BM25-only not "the untuned default" but the
+**measured best option among everything tested**. The only two candidates left that could plausibly
+still beat it (`bge-reranker-v2-m3`, `Qwen3-Reranker-0.6B`) remain untested on quality because their
+CPU latency wasn't solvable in this sandbox — that, not another embedder or reranker swap, is the one
+genuinely open follow-up: get either running fast enough (GPU, or an ONNX/quantized export) to actually
+measure whether it fixes the "gold passage already in top-3, just not ranked first" failure mode found
+in the miss analysis above, since that's the one gap BM25-only structurally can't close on its own.
 
 **Cost/autonomy vs a cloud API, computed not asserted (`calc/cost_model.py`, 2026-07-22):** the design
 doc's stated benefit of self-hosting is "no per-token cost, predictable fixed hardware cost" — true, but
