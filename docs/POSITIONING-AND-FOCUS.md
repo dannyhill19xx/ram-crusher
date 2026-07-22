@@ -130,9 +130,18 @@ measured, not assumed:
 - **Hybrid BM25+dense, `intfloat/multilingual-e5-large`** (RusBEIR's own reported top performer, same
   n=500 subset): recall@1 **0.964**, recall@3 **0.990**, MRR **0.978** — statistically tied with
   BM25-only (0.966/0.990/0.978), i.e. no measurable gain, at ~10x the RAM (2.24GB vs 0.22GB) and
-  materially slower indexing. **Verdict: for this class of RU factoid retrieval, no tested embedder
-  beats plain BM25 by a measurable margin — the earlier "keep MiniLM, bigger embedders don't help"
-  call holds up at 50x the scale.**
+  materially slower indexing.
+- **Hybrid BM25+dense, `ai-forever/FRIDA`** (RU-native, FRED-T5-encoder-based — not a generic
+  multilingual model retrofitted onto Russian like the two above; loaded via sentence-transformers,
+  not fastembed, same n=500 subset, 2026-07-22 follow-up): recall@1 **0.964**, recall@3 **0.990**,
+  MRR **0.979** — again statistically tied with BM25-only, indistinguishable from e5-large's numbers,
+  at 3.29GB and ~5.5 minutes wall time for just 339 passages + 500 queries (slower than e5-large).
+  **This was the one untested lever with real potential to differ (RU-specific pretraining, not just
+  RU-language coverage) — it didn't. Three embedders (generic-small, generic-large, RU-native) now
+  triangulate the same result: embedder choice is not where this benchmark's remaining gap lives.**
+  **Verdict: for this class of RU factoid retrieval, no tested embedder beats plain BM25 by a
+  measurable margin — the earlier "keep MiniLM, bigger embedders don't help" call holds up at 50x the
+  scale and across three genuinely different embedding approaches.**
 - **Cross-encoder reranking (`BAAI/bge-reranker-v2-m3`, the model RusBEIR itself uses, and separately
   the shipped FlashRank default)**: **inconclusive** — both took over 15 minutes of CPU time for just
   100 questions in this sandboxed dev environment and were stopped rather than left to run indefinitely.
@@ -151,10 +160,13 @@ measured, not assumed:
   and the latter is closer to an inherent question-answerability limit than a retrieval defect.
 
 **Reading:** the retrieval ceiling for this class of problem (RU factoid QA over a well-formed corpus)
-looks like it's already close to being reached with the current BM25-only design — the honest lever
-left untried here (a RU-native embedder like `ai-forever/FRIDA`, not available through fastembed's
-supported-model list and untested this pass) and the reranker latency question are the two concrete
-follow-ups, not "try yet another generic multilingual embedder."
+looks like it's already close to being reached with the current BM25-only design. With FRIDA now also
+tested and tied, embedder choice is a closed question for this benchmark — the one concrete follow-up
+still worth chasing is the reranker latency measurement on real target hardware (candidate: the smaller
+Qwen3-Reranker-0.6B, not yet tried, instead of another attempt at the 2026-07-22-measured-too-slow
+bge-reranker-v2-m3), since reranking is the only lever that targets the ACTUAL failure mode found here
+(gold passage already in the top-3, just not ranked first) rather than trying to retrieve something
+that wasn't found at all.
 
 **Cost/autonomy vs a cloud API, computed not asserted (`calc/cost_model.py`, 2026-07-22):** the design
 doc's stated benefit of self-hosting is "no per-token cost, predictable fixed hardware cost" — true, but

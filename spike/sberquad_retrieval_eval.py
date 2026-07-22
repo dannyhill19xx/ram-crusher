@@ -124,13 +124,32 @@ def evaluate(docs, questions, k=3, retrieve_k=10, embed_fns=None, dense_weight=0
     }
 
 
+def _frida_embed_fns():
+    """ai-forever/FRIDA -- a RU-native (FRED-T5 encoder) embedder, NOT in fastembed's supported
+    list (service/embed.py can't load it), so this loads it directly via sentence-transformers.
+    Asymmetric like E5: FRIDA uses named prompts ("search_document"/"search_query") rather than
+    a raw text prefix -- distinct from every embedder tested so far, all of which were generic
+    multilingual models with no RU-specific pretraining."""
+    from sentence_transformers import SentenceTransformer
+    model = SentenceTransformer("ai-forever/FRIDA")
+
+    def doc_embed(text):
+        return model.encode(text, prompt_name="search_document").tolist()
+
+    def query_embed(text):
+        return model.encode(text, prompt_name="search_query").tolist()
+
+    return doc_embed, query_embed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n-questions", type=int, default=500)
     ap.add_argument("--k", type=int, default=3)
     ap.add_argument("--embed-model", default=None,
-                    help="e.g. intfloat/multilingual-e5-large -- omit for BM25-only")
+                    help="e.g. intfloat/multilingual-e5-large, or 'frida' for ai-forever/FRIDA "
+                         "(loaded via sentence-transformers, not fastembed) -- omit for BM25-only")
     ap.add_argument("--reranker-model", default=None,
                     help="a sentence-transformers CrossEncoder model, e.g. BAAI/bge-reranker-v2-m3")
     args = ap.parse_args()
@@ -144,7 +163,10 @@ def main():
 
     embed_fns = None
     label = "BM25-only"
-    if args.embed_model:
+    if args.embed_model == "frida":
+        embed_fns = _frida_embed_fns()
+        label = "hybrid BM25+dense (ai-forever/FRIDA)"
+    elif args.embed_model:
         from service.embed import make_embedder
         embed_fns = make_embedder(args.embed_model)
         label = f"hybrid BM25+dense ({args.embed_model})"
