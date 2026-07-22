@@ -13,6 +13,26 @@ import re
 from pathlib import Path
 
 _WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:\|[^\]]*)?\]\]")
+_FALSE = {"0", "false", "no", "off"}
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _is_public(text: str) -> bool:
+    """ACL gate for the files/vault path — the analogue of the DB `is_published` gate. A note is
+    public unless its `--- key: value ---` front-matter says otherwise (published:false / private:true),
+    so a vault of mixed drafts/personal notes never leaks the private ones into the index."""
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            for line in text[3:end].splitlines():
+                if ":" in line:
+                    k, _, v = line.partition(":")
+                    k, v = k.strip().lower(), v.strip().lower()
+                    if k == "published" and v in _FALSE:
+                        return False
+                    if k == "private" and v in _TRUE:
+                        return False
+    return True
 
 
 def _title_of(path: Path, text: str) -> str:
@@ -33,6 +53,8 @@ def read_vault(vault_dir) -> list[dict]:
     docs = []
     for path in sorted(root.rglob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
+        if not _is_public(text):                           # ACL gate: never index private/draft notes
+            continue
         title = _title_of(path, text)
         links = sorted(set(_WIKILINK.findall(text)))
         body = _WIKILINK.sub(lambda m: m.group(1), text)   # keep link text, drop [[ ]] syntax
@@ -43,6 +65,8 @@ def read_vault(vault_dir) -> list[dict]:
             continue
         rel = path.relative_to(root)
         domain_id = rel.parts[0] if len(rel.parts) > 1 else ""
-        docs.append({"kind": "note", "ref_id": str(rel), "domain_id": domain_id,
+        # as_posix() -> forward-slash ref_ids on every OS (str(rel) yields backslashes on Windows,
+        # which broke test_domain_id_is_top_level_folder and made citations OS-inconsistent).
+        docs.append({"kind": "note", "ref_id": rel.as_posix(), "domain_id": domain_id,
                      "title": title, "text": body})
     return docs
