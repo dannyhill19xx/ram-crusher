@@ -151,7 +151,8 @@ def main():
                     help="e.g. intfloat/multilingual-e5-large, or 'frida' for ai-forever/FRIDA "
                          "(loaded via sentence-transformers, not fastembed) -- omit for BM25-only")
     ap.add_argument("--reranker-model", default=None,
-                    help="a sentence-transformers CrossEncoder model, e.g. BAAI/bge-reranker-v2-m3")
+                    help="'flashrank' for the shipped default (service/rerank.py, ONNX INT8), or "
+                         "a sentence-transformers CrossEncoder model, e.g. BAAI/bge-reranker-v2-m3")
     args = ap.parse_args()
 
     print(f"[sberquad-eval] fetching {args.n_questions} validation rows from {DATASET}...",
@@ -172,7 +173,11 @@ def main():
         label = f"hybrid BM25+dense ({args.embed_model})"
 
     rerank_fn = None
-    if args.reranker_model:
+    if args.reranker_model == "flashrank":
+        from service.rerank import make_reranker
+        rerank_fn = make_reranker()._fn      # the shipped default (ONNX INT8, ~0.4s/10 candidates)
+        label += " + reranker (shipped FlashRank default)"
+    elif args.reranker_model:
         from sentence_transformers import CrossEncoder
         ce = CrossEncoder(args.reranker_model)
         rerank_fn = lambda q, texts: ce.predict([(q, t) for t in texts])
