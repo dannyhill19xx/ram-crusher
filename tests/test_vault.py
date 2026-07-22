@@ -54,3 +54,14 @@ def test_nested_and_flat_files_both_read(tmp_path):
     _write(tmp_path, "a/b/deep.md", "# Deep\ntext")
     docs = {d["title"] for d in read_vault(tmp_path)}
     assert docs == {"Top", "Deep"}
+
+
+def test_acl_gate_excludes_unpublished_and_private_notes(tmp_path):
+    _write(tmp_path, "wiki/public.md", "---\npublished: true\n---\n# Public\nvisible note")
+    _write(tmp_path, "wiki/draft.md", "---\npublished: false\n---\n# Draft\nsecret draft note")
+    _write(tmp_path, "wiki/personal.md", "---\nprivate: true\n---\n# Personal\npersonal note")
+    refs = {d["ref_id"] for d in read_vault(tmp_path)}
+    blob = " ".join(d["text"] for d in read_vault(tmp_path))
+    assert "wiki/public.md" in refs
+    assert "wiki/draft.md" not in refs and "wiki/personal.md" not in refs
+    assert "secret draft" not in blob and "personal note" not in blob
