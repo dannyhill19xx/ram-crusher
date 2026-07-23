@@ -33,7 +33,7 @@ _SYS = ("Ты юридический ассистент. Найди в прое�
         "разделы. Каждая проблема — с одной строки, по возможности с указанием места. Только по тексту.")
 
 
-def review_issues(stream_fn: Callable, text: str, max_tokens: int = 400) -> List[str]:
+def review_issues(stream_fn: Callable, text: str, max_tokens: int = 600) -> List[str]:
     out = "".join(stream_fn(_SYS, text, "Перечисли ошибки и нестыковки, по одной на строку.", max_tokens))
     issues = []
     for line in out.splitlines():
@@ -43,7 +43,7 @@ def review_issues(stream_fn: Callable, text: str, max_tokens: int = 400) -> List
     return issues
 
 
-def review_document(stream_fn: Callable, text: str, max_tokens: int = 400) -> dict:
+def review_document(stream_fn: Callable, text: str, max_tokens: int = 600) -> dict:
     """{"broken_references": [...deterministic...], "issues": [...model...]}."""
     return {"broken_references": broken_references(text),
             "issues": review_issues(stream_fn, text, max_tokens)}
