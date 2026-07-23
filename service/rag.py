@@ -100,14 +100,21 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
     kept_chunks = [by_id[id(c)] for c in sel.kept]
     # Return only the retrieved CONTEXT block; the caller passes (system, context, question)
     # to the chat template so the model gets proper role turns (no prompt leak / looping).
-    context = "\n\n".join(ch.text for ch in kept_chunks)
-    # links: dedup by (kind, ref_id), best relevance first
+    # Page-level provenance (P0): when a chunk carries a page, prefix it with a citation tag so the
+    # model can attribute claims to "стр. N" of a specific document; unpaged chunks are unchanged.
+    def _cite(ch):
+        return f"[{ch.title or ch.source}, стр. {ch.page}] " if ch.page is not None else ""
+    context = "\n\n".join(_cite(ch) + ch.text for ch in kept_chunks)
+    # links: dedup by (kind, ref_id), best relevance first; carry page for a page-level citation
     seen, links = set(), []
     for c in sel.kept:
         ch = by_id[id(c)]
         key = (ch.kind, ch.ref_id)
         if ch.ref_id and key not in seen:
             seen.add(key)
-            links.append({"kind": ch.kind, "ref_id": ch.ref_id,
-                          "title": ch.title or "", "score": round(float(real[id(c)]), 4)})
+            link = {"kind": ch.kind, "ref_id": ch.ref_id,
+                    "title": ch.title or "", "score": round(float(real[id(c)]), 4)}
+            if ch.page is not None:
+                link["page"] = ch.page
+            links.append(link)
     return context, links
