@@ -1,0 +1,74 @@
+"""Contract analysis (P1.4–P1.6, transactional legal).
+
+- CONTRACT_FIELDS: the schema extracted from any contract (service.extract does the LLM work).
+- build_card(): organise extracted fields into a contract card.
+- missing_protections(): DETERMINISTIC check for absent protective clauses (no model needed) — the
+  backbone of risk analysis, so a real gap is caught even if the model misses it.
+- risk_flags()/risk_scan(): LLM-flagged risky clauses + the deterministic missing-clause list.
+
+stream_fn is injected everywhere (backend-agnostic, testable).
+"""
+import re
+from typing import Callable, List
+
+from service.extract import extract_fields
+
+CONTRACT_FIELDS = {
+    "тип_договора": "вид договора (поставка, аренда, кредит, залог, поручительство, лизинг, страхование и т.п.)",
+    "стороны": "стороны договора",
+    "предмет": "предмет договора",
+    "сумма": "цена или сумма договора",
+    "срок": "срок действия или срок исполнения",
+    "ответственность": "штрафы, неустойки, пени и иная ответственность",
+    "обеспечение": "залог, поручительство, гарантия и иное обеспечение",
+    "расторжение": "основания и порядок расторжения",
+}
+
+# clause -> keyword stems that indicate the clause is present (lower-cased substring match).
+PROTECTIVE_CLAUSES = {
+    "ответственность сторон": ["ответственност", "неустойк", "штраф", "пени"],
+    "форс-мажор": ["форс-мажор", "непреодолимой силы"],
+    "применимое право": ["применимое право", "регулируется законодательством", "применяется право"],
+    "порядок разрешения споров": ["разрешение споров", "подсудност", "арбитраж", "претензионн"],
+    "конфиденциальность": ["конфиденциальн", "коммерческая тайна"],
+}
+
+
+def missing_protections(text: str) -> List[str]:
+    """Protective clauses NOT found in the contract text (deterministic, model-free)."""
+    low = (text or "").lower()
+    return [clause for clause, kws in PROTECTIVE_CLAUSES.items()
+            if not any(k in low for k in kws)]
+
+
+def extract_contract(stream_fn: Callable, text: str, max_tokens: int = 600) -> dict:
+    return extract_fields(stream_fn, text, CONTRACT_FIELDS, max_tokens=max_tokens)
+
+
+def build_card(fields: dict, source: str = None) -> dict:
+    """A contract card = the extracted fields plus provenance, with a stable key set."""
+    card = {k: fields.get(k) for k in CONTRACT_FIELDS}
+    card["source"] = source
+    return card
+
+
+_RISK_SYS = ("Ты юридический ассистент. Найди в договоре РИСКОВЫЕ для нашей стороны условия: "
+             "несимметричные штрафы/неустойки, односторонние права контрагента, автопролонгацию, "
+             "широкие основания расторжения, невыгодное обеспечение. Каждый риск — с одной строки, "
+             "начиная с сути и по возможности с указанием пункта. Только из текста, без домыслов.")
+
+
+def risk_flags(stream_fn: Callable, text: str, max_tokens: int = 400) -> List[str]:
+    out = "".join(stream_fn(_RISK_SYS, text, "Перечисли рисковые условия, по одному на строку.", max_tokens))
+    flags = []
+    for line in out.splitlines():
+        line = line.strip(" \t-–—•*").strip()
+        if len(line) > 4:
+            flags.append(line)
+    return flags
+
+
+def risk_scan(stream_fn: Callable, text: str, max_tokens: int = 400) -> dict:
+    """Full risk view: model-flagged risky clauses + deterministic missing protective clauses."""
+    return {"flags": risk_flags(stream_fn, text, max_tokens),
+            "missing_protections": missing_protections(text)}
