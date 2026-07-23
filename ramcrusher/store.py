@@ -20,6 +20,7 @@ class Chunk:
     ref_id: str = None     # club entity id (Guid string) for {links}
     domain_id: str = None  # Department.Id / Conversation.Id for domain[] filtering
     title: str = None      # human title for the link
+    page: int = None       # source page number for page-level citations (P0; None if not paged)
 
 
 class ContextStore:
@@ -63,7 +64,8 @@ class ContextStore:
                 self.chunks.append(Chunk(
                     id=cid, text=piece, tokens=len(piece_words), source=source, position=cid,
                     kind=doc.get("kind"), ref_id=doc.get("ref_id"),
-                    domain_id=doc.get("domain_id"), title=doc.get("title")))
+                    domain_id=doc.get("domain_id"), title=doc.get("title"),
+                    page=doc.get("page")))
         self.retriever.index(self.chunks)
 
     def retrieve(self, query, k=5):
