@@ -1,0 +1,45 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>
+    :root{--navy:#14243f;--ink:#1f2833;--slate:#5c6b7f;--gold:#b0894f;--mist:#f5f7fa;--line:#e3e8ef;
+      --red:#b23b3b;--amber:#b0894f;--green:#3f7d54;}
+    *{box-sizing:border-box;margin:0;padding:0;} body{font-family:"Segoe UI",Arial,sans-serif;color:var(--ink);background:#eef1f5;}
+    .page{width:1360px;margin:0 auto;background:#fff;}
+    .top{background:linear-gradient(135deg,#14243f,#0c1626);color:#fff;padding:26px 40px;display:flex;justify-content:space-between;align-items:flex-end;}
+    .top h1{font-family:Georgia,serif;font-size:26px;font-weight:700;}
+    .top .doc{color:#c6d2e2;font-size:15px;margin-top:6px;}
+    .top .badge{color:var(--gold);font-size:12px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;}
+    .grid{display:grid;grid-template-columns:1fr 1.15fr;gap:0;}
+    .col{padding:28px 34px;} .col.left{border-right:1px solid var(--line);}
+    h2{font-family:Georgia,serif;color:var(--navy);font-size:19px;margin:0 0 14px;padding-bottom:8px;border-bottom:2px solid var(--gold);}
+    h2 .sub{font-family:"Segoe UI";font-size:12px;color:var(--slate);font-weight:400;letter-spacing:0;}
+    table{border-collapse:collapse;width:100%;font-size:14.5px;} td{padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top;}
+    td.k{color:var(--slate);width:150px;font-weight:600;} .empty{color:#b23b3b;font-style:italic;}
+    .block{margin-bottom:26px;}
+    ul{list-style:none;} .risks li{font-size:14.5px;line-height:1.4;padding:9px 0 9px 26px;position:relative;border-bottom:1px solid var(--line);}
+    .risks li::before{content:"!";position:absolute;left:0;top:9px;width:17px;height:17px;background:var(--red);color:#fff;
+      border-radius:50%;font-size:12px;font-weight:700;text-align:center;line-height:17px;}
+    .chip{display:inline-block;background:#faf3e8;border:1px solid var(--gold);color:#7a5c2a;border-radius:14px;padding:4px 12px;margin:0 6px 8px 0;font-size:13px;}
+    .chip.bad{background:#fbecec;border-color:var(--red);color:var(--red);}
+    .issues li{font-size:13.5px;line-height:1.4;padding:8px 0 8px 22px;position:relative;color:#4a5566;border-bottom:1px solid var(--line);}
+    .issues li::before{content:"\2696";position:absolute;left:0;top:7px;color:var(--slate);}
+    .ok{color:var(--green);font-weight:600;}
+    .foot{background:var(--mist);padding:16px 40px;font-size:12.5px;color:var(--slate);border-top:1px solid var(--line);}
+    .tag{display:inline-block;background:#eaeef3;color:var(--slate);border-radius:4px;padding:2px 8px;font-size:11px;margin-left:8px;}
+    </style></head><body><div class="page">
+      <div class="top"><div><div class="badge">Анализ договора · авто</div><h1>Отчёт по рискам и условиям</h1>
+        <div class="doc">Документ: <b>contract.pdf</b> · страниц: 2</div></div>
+        <div class="badge">на вашем сервере</div></div>
+      <div class="grid">
+        <div class="col left">
+          <h2>Карточка договора</h2>
+          <table><tr><td class="k">Тип договора</td><td>поставка</td></tr><tr><td class="k">Стороны</td><td>ООО «Холдинг-Актив», ИНН 7700000001<br>ООО «ПромСнаб», ИНН 7700000002</td></tr><tr><td class="k">Предмет</td><td>оборудование</td></tr><tr><td class="k">Сумма</td><td>12000000</td></tr><tr><td class="k">Срок</td><td>до 31 декабря 2026 г.</td></tr><tr><td class="k">Ответственность</td><td><b>неустойка_поставщика:</b> 0,1% от стоимости непоставленного оборудования за каждый день просрочки, но не более 5%<br><b>неустойка_покупателя:</b> 1% от неоплаченной суммы за каждый день просрочки без ограничения предельного размера</td></tr><tr><td class="k">Обеспечение</td><td>поручительство ООО «Гарант-Финанс»</td></tr><tr><td class="k">Расторжение</td><td><b>автоматическое продление:</b> если ни одна из сторон не заявит о прекращении не менее чем за 90 дней до окончания срока<br><b>в одностороннем порядке:</b> Поставщик уведомив Покупателя за 10 дней, без возмещения убытков Покупателя</td></tr></table>
+        </div>
+        <div class="col">
+          <div class="block risks"><h2>Выявленные риски <span class="sub">— требуют внимания юриста</span></h2><ul><li>2.2. Поставщик вправе в одностороннем порядке изменять цену оборудования в случае изменения рыночной конънктуры, уведомив Покупателя за 3 дня.</li><li>5.2. Договор автоматически продлевается на каждый последующий календарный год, если ни одна из сторон не заявит о прекращении не менее чем за 90 дней до окончания срока.</li><li>5.3. Поставщик вправе в одностороннем порядке отказаться от исполнения договора, уведомив Покупателя за 10 дней, без возмещения убытков Покупателя.</li><li>4.2. За нарушение срока оплаты Покупатель уплачивает Поставщику неустойку в размере 1% от неоплаченной суммы за каждый день просрочки без ограничения предельного размера.</li></ul></div>
+          <div class="block"><h2>Отсутствующие защитные оговорки <span class="sub">— детерминированная проверка</span></h2><span class="chip">форс-мажор</span><span class="chip">применимое право</span><span class="chip">порядок разрешения споров</span><span class="chip">конфиденциальность</span></div>
+          <div class="block"><h2>Проверка документа</h2>
+            <div style="font-size:13.5px;margin-bottom:8px;">Битые перекрёстные ссылки: <span class="chip bad">п. 7.3</span></div>
+            <ul class="issues"><li>5.2 Договор автоматически продлевается на каждый последующий календарный год, если ни одна из сторон не заявит о прекращении не м</li><li>5.3 Поставщик вправе в одностороннем порядке отказаться от исполнения договора, уведомив Покупателя за 10 дней, без возмещения убытков Покупателя.</li><li>7.4 Уведомления направляются по адресам, указанным в разделе 8, в соответствии с п. 7.3 настоящего договора.</li></ul></div>
+        </div>
+      </div>
+      <div class="foot">Все выводы сопровождаются ссылками на источник (документ, страница/пункт). Отчёт — поддержка юриста, не заменяет его решение. Обработка выполнена локально, без передачи данных наружу.<span class="tag">demo</span></div>
+    </div></body></html>

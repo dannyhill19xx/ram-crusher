@@ -12,7 +12,10 @@ from service.documents import ingest_document
 from service.summarize import map_reduce_summarize
 from integrations.legal.contracts import build_card, extract_contract, missing_protections, risk_flags
 
-_BASIS_CHARS = 12000
+# A single extraction/risk prompt reads the FULL text when it fits this many chars (~one prompt);
+# only genuinely large documents fall back to the summary. Extracting from the summary was shown to
+# DROP present fields (e.g. обеспечение) — the adversarial verification caught this — so prefer full text.
+_EXTRACT_BOUND = 8000
 
 
 def analyze_document(source: Union[str, List[dict]], stream_fn: Callable, *,
@@ -25,10 +28,13 @@ def analyze_document(source: Union[str, List[dict]], stream_fn: Callable, *,
     src = docs[0].get("source")
 
     summary = map_reduce_summarize(docs, stream_fn)["summary"] if do_summary else ""
-    basis = summary or full_text[:_BASIS_CHARS]           # bounded input for the model-driven steps
+    # Field extraction + LLM risk read the FULL text when it fits one prompt (keeps fields a summary
+    # would drop); only very large documents fall back to the map-reduce summary.
+    analysis_basis = full_text if len(full_text) <= _EXTRACT_BOUND else (summary or full_text[:_EXTRACT_BOUND])
 
-    card = build_card(extract_contract(stream_fn, basis), source=src)
-    risks = {"flags": risk_flags(stream_fn, basis),        # LLM risk on the bounded basis
+    card = build_card(extract_contract(stream_fn, analysis_basis), source=src)
+    risks = {"flags": risk_flags(stream_fn, analysis_basis),
              "missing_protections": missing_protections(full_text)}  # deterministic over ALL pages
     return {"card": card, "risks": risks, "summary": summary,
-            "source": src, "pages": docs[-1].get("page", 0)}
+            "source": src, "pages": docs[-1].get("page", 0),
+            "basis": "full_text" if len(full_text) <= _EXTRACT_BOUND else "summary"}

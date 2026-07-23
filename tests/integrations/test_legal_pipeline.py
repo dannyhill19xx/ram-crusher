@@ -29,6 +29,7 @@ def test_analyze_document_end_to_end(tmp_path):
     assert "форс-мажор" in r["risks"]["missing_protections"]
     assert "ответственность сторон" not in r["risks"]["missing_protections"]  # неустойка present
     assert r["summary"]
+    assert r["basis"] == "full_text"        # small doc -> extract from full text, not lossy summary
 
 
 def test_analyze_empty_is_safe():
