@@ -1,0 +1,33 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>
+  :root{--navy:#14243f;--slate:#5c6b7f;--gold:#b0894f;--line:#e3e8ef;}
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:"Segoe UI",Arial,sans-serif;}
+  .slide{width:1280px;height:720px;background:#fff;display:grid;grid-template-columns:0.82fr 1.18fr;overflow:hidden;}
+  .left{background:linear-gradient(135deg,#14243f,#0c1626);color:#fff;padding:52px 44px;display:flex;flex-direction:column;}
+  .kicker{color:var(--gold);font-size:13px;letter-spacing:.16em;text-transform:uppercase;font-weight:700;font-family:Georgia,serif;}
+  h1{font-family:Georgia,serif;font-size:33px;line-height:1.15;margin:14px 0 8px;}
+  .sub{color:#c6d2e2;font-size:15px;line-height:1.5;margin-bottom:26px;}
+  ul{list-style:none;display:flex;flex-direction:column;gap:15px;}
+  li{font-size:15.5px;line-height:1.4;padding-left:26px;position:relative;color:#e7edf5;}
+  li::before{content:"";position:absolute;left:0;top:.55em;width:9px;height:9px;background:var(--gold);transform:rotate(45deg);}
+  li b{color:#fff;}
+  .foot{margin-top:auto;color:#93a3ba;font-size:12.5px;border-top:1px solid #2a3a55;padding-top:14px;}
+  .right{background:#eef1f5;display:flex;align-items:center;justify-content:center;padding:26px;}
+  .shot{width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 14px 40px rgba(12,22,38,.28);}
+</style></head><body>
+<div class="slide">
+  <div class="left">
+    <div class="kicker">Живое демо · реальный договор</div>
+    <h1>Как это выглядит в работе</h1>
+    <div class="sub">Загрузили договор поставки (PDF) — весь анализ выполнен локально, на сервере.</div>
+    <ul>
+      <li><b>Карточка договора</b> собрана автоматически: стороны, сумма, срок, ответственность, обеспечение.</li>
+      <li><b>4 риска со ссылками на пункты</b>: одностороннее изменение цены (2.2), автопролонгация (5.2), односторонний отказ (5.3), неустойка без предела (4.2).</li>
+      <li><b>Отсутствующие оговорки</b>: форс-мажор, применимое право, порядок споров, конфиденциальность.</li>
+      <li><b>Битая ссылка «п. 7.3»</b> найдена автоматически.</li>
+    </ul>
+    <div class="foot">Каждый вывод — со ссылкой на источник. Решение принимает юрист. Данные не покидают ваш контур.</div>
+  </div>
+  <div class="right"><img class="shot" src="report_slide.png" alt="Отчёт по рискам"></div>
+</div>
+</body></html>

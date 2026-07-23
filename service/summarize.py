@@ -35,7 +35,7 @@ def _normalize(chunks) -> List[dict]:
 
 
 def map_reduce_summarize(chunks, stream_fn: Callable, *, max_map_tokens: int = 256,
-                         max_reduce_tokens: int = 512, reduce_batch: int = 8) -> dict:
+                         max_reduce_tokens: int = 768, reduce_batch: int = 8) -> dict:
     """chunks: doc dicts ({text, page?}) or raw strings. Returns
     {"summary": <final key points>, "map": [{page, summary}, ...], "rounds": <reduce depth>}."""
     items = _normalize(chunks)
