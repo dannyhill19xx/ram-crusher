@@ -49,6 +49,10 @@ class RagConfig:
     # Alternative corpus source: a local markdown/Obsidian vault instead of Postgres
     # (service/vault.py). "" = use pg_dsn as before; set to skip Postgres entirely.
     vault_dir: str = os.getenv("RAG_VAULT_DIR", "")
+    # P3 (upsell): route TRUE single-prompt long context (KV > RAM) to the sparse-KV fork engine on a
+    # GPU/large box. CPU default keeps the map-reduce path (service/summarize.py). See
+    # docs/legal/CAPABILITIES.md for the honest CPU-vs-GPU tradeoff.
+    long_context: bool = os.getenv("RAG_LONG_CONTEXT", "0") != "0"
     threads: int = int(os.getenv("RAG_THREADS", "4"))
     # Chat template for the instruct model. "chatml" is correct for Qwen/RuadaptQwen3 (fixes the
     # system-prompt leak + looping seen with raw completion). Empty -> llama.cpp auto-detects
