@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-ассистент для юридической службы холдинга</title>
+<style>
+  :root{--navy:#14243f;--ink:#1b2430;--slate:#5c6b7f;--gold:#b0894f;--paper:#fff;--mist:#f5f7fa;--line:#e3e8ef;}
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{background:#0c1626;}
+  body{font-family:"Segoe UI",-apple-system,Roboto,Arial,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased;}
+  .slide{position:relative;width:100vw;height:100vh;scroll-snap-align:start;background:var(--paper);
+    display:flex;flex-direction:column;padding:6vh 8vw 8vh;overflow:hidden;}
+  .deck{scroll-snap-type:y mandatory;overflow-y:scroll;height:100vh;}
+  h1,h2,.kicker{font-family:Georgia,"Times New Roman",serif;}
+  .kicker{color:var(--gold);font-size:1.05rem;letter-spacing:.14em;text-transform:uppercase;font-weight:700;margin-bottom:1.2rem;}
+  h1{font-size:3.4rem;line-height:1.1;color:var(--navy);font-weight:700;}
+  h2{font-size:2.5rem;line-height:1.12;color:var(--navy);margin-bottom:2rem;font-weight:700;}
+  .lead{font-size:1.5rem;color:var(--slate);line-height:1.5;max-width:62ch;}
+  ul{list-style:none;display:flex;flex-direction:column;gap:1.05rem;max-width:76ch;}
+  li{font-size:1.4rem;line-height:1.45;padding-left:1.9rem;position:relative;color:var(--ink);}
+  li::before{content:"";position:absolute;left:0;top:.62em;width:.7rem;height:.7rem;background:var(--gold);transform:rotate(45deg);}
+  li b{color:var(--navy);}
+  .rule{width:5rem;height:4px;background:var(--gold);margin:0 0 2rem;}
+  .foot{position:absolute;left:8vw;right:8vw;bottom:3.2vh;display:flex;justify-content:space-between;
+    align-items:center;font-size:.9rem;color:var(--slate);border-top:1px solid var(--line);padding-top:1rem;}
+  .num{font-variant-numeric:tabular-nums;}
+  .title{background:linear-gradient(135deg,#14243f 0%,#0c1626 100%);color:#fff;justify-content:center;}
+  .title h1{color:#fff;font-size:3.9rem;max-width:22ch;}
+  .title .lead{color:#c6d2e2;margin-top:1.6rem;}
+  .title .foot{color:#93a3ba;border-top-color:#2a3a55;}
+  table{border-collapse:collapse;width:100%;max-width:98ch;font-size:1.22rem;}
+  th,td{text-align:left;padding:.8rem 1.1rem;border-bottom:1px solid var(--line);vertical-align:top;}
+  th{color:var(--navy);font-family:Georgia,serif;background:var(--mist);font-size:1.05rem;letter-spacing:.03em;}
+  td b{color:var(--navy);}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem 3.5rem;}
+  .card{background:var(--mist);border-left:4px solid var(--gold);padding:1.3rem 1.5rem;border-radius:0 8px 8px 0;}
+  .card h3{font-family:Georgia,serif;color:var(--navy);font-size:1.25rem;margin-bottom:.4rem;}
+  .card p{font-size:1.1rem;color:var(--slate);line-height:1.4;}
+  .quote{font-family:Georgia,serif;font-size:1.7rem;color:#fff;font-style:italic;max-width:52ch;line-height:1.4;}
+  .hint{position:fixed;right:14px;bottom:12px;z-index:9;color:#6b7a8f;background:#fff;border:1px solid var(--line);
+    border-radius:20px;padding:.35rem .8rem;font-size:.8rem;box-shadow:0 2px 10px rgba(0,0,0,.08);}
+  @media print{html,body{background:#fff;}.deck{height:auto;overflow:visible;display:block;}
+    .slide{height:100vh;page-break-after:always;}.hint{display:none;}@page{size:1280px 720px;margin:0;}}
+</style>
+</head>
+<body>
+<div class="deck" id="deck">
+
+  <section class="slide title">
+    <div class="kicker">Суверенный искусственный интеллект</div>
+    <h1>AI-ассистент для юридической службы холдинга</h1>
+    <div class="lead">Договоры, анализ рисков, налоговые последствия, банковское и лизинговое сопровождение —<br>на вашем сервере, без передачи данных наружу.</div>
+    <div class="foot"><span></span><span>Коммерческая презентация · 2026</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Контекст</div><div class="rule"></div>
+    <h2>Ваши задачи</h2>
+    <ul>
+      <li>Анализ и подготовка <b>договоров разных видов</b>, доп. соглашений, <b>протоколов разногласий</b>, локальных документов.</li>
+      <li><b>Анализ документов на риски</b> — до подписания, а не после.</li>
+      <li>Подготовка <b>претензий и исков</b> (судебная работа — эпизодически).</li>
+      <li>Оценка <b>налоговых последствий</b> сделок и действий.</li>
+      <li>Сопровождение работы с <b>банками, лизинговыми и страховыми компаниями</b>: кредиты, залоги, поручительства.</li>
+      <li>Всё это — по многим направлениям одного холдинга и <b>без передачи данных наружу</b>.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">02</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Решение одним взглядом</div><div class="rule"></div>
+    <h2>Единая платформа на вашем сервере</h2>
+    <ul>
+      <li><b>Принимает</b> документы холдинга: договоры, соглашения, локальные акты (PDF, Word, сканы).</li>
+      <li><b>Строит</b> приватный поисковый и аналитический слой — локально.</li>
+      <li><b>Анализирует риски</b>, готовит выжимки, карточки договоров и черновики документов.</li>
+      <li><b>Всегда со ссылками на источник</b> — документ и страница/пункт.</li>
+    </ul>
+    <p class="lead" style="margin-top:1.8rem;">Юрист принимает решения; платформа снимает рутину и подсвечивает риски.</p>
+    <div class="foot"><span></span><span class="num">03</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможность 1</div><div class="rule"></div>
+    <h2>Единая база документов и умный поиск</h2>
+    <ul>
+      <li>Поиск <b>по смыслу</b> по всем направлениям холдинга; полностью на русском.</li>
+      <li>«Где у нас условие о неустойке свыше X?», «покажи все поручительства по группе».</li>
+      <li>Результаты — с точными <b>ссылками на документ и страницу</b>.</li>
+      <li>Разграничение доступа по направлениям и типам документов.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">04</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможность 2 · ключевая</div><div class="rule"></div>
+    <h2>Анализ договоров на риски</h2>
+    <ul>
+      <li>Подсвечивает <b>рисковые условия</b>: несимметричные штрафы и неустойки, односторонние права контрагента, автопролонгацию, широкие основания расторжения.</li>
+      <li>Находит <b>отсутствующие защитные оговорки</b> (ответственность, форс-мажор, применимое право, порядок споров).</li>
+      <li>Каждое замечание — со <b>ссылкой на пункт</b> и пояснением сути риска.</li>
+    </ul>
+    <p class="lead" style="margin-top:1.6rem;">Риск виден до подписания — а не в суде.</p>
+    <div class="foot"><span></span><span class="num">05</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможность 3</div><div class="rule"></div>
+    <h2>Ключевые условия и выжимка — даже по документу на 300+ страниц</h2>
+    <ul>
+      <li>Автоматическая <b>карта договора</b>: стороны, предмет, цена, срок, ответственность, обеспечение, условия расторжения.</li>
+      <li>Обрабатывает объёмные документы (кредитные соглашения, комплекты сделки) целиком.</li>
+      <li>Ответы на точечные вопросы по документу со ссылками на страницы.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">06</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможность 4</div><div class="rule"></div>
+    <h2>Подготовка документов</h2>
+    <ul>
+      <li>Черновики <b>договоров, доп. соглашений, протоколов разногласий, претензий и исков</b> по шаблонам холдинга.</li>
+      <li>Текст опирается на ваши материалы и снабжён ссылками на источники.</li>
+      <li>Экономит часы на «первой версии»; юрист доводит и утверждает.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">07</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможности 5–6</div><div class="rule"></div>
+    <h2>Налоги и банковское сопровождение</h2>
+    <div class="two">
+      <div class="card"><h3>Налоговые последствия</h3><p>Предварительная оценка налоговых рисков сделки или действия, с указанием мест в документах. Как поддержка решения — не заменяет налоговую консультацию.</p></div>
+      <div class="card"><h3>Банки · лизинг · страхование</h3><p>Извлечение условий и рисков из кредитных соглашений, договоров залога и поручительства, лизинговых и страховых договоров: ставки, обеспечение, ковенанты, ответственность.</p></div>
+    </div>
+    <div class="foot"><span></span><span class="num">08</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Возможность 7</div><div class="rule"></div>
+    <h2>Карточка договора, сроки и обязательства</h2>
+    <ul>
+      <li><b>Карточка</b> по каждому договору: стороны, предмет, суммы, сроки, обеспечение, статус.</li>
+      <li><b>Контроль сроков</b>: платежи, пролонгации, уведомления, истечение обязательств — на единой шкале.</li>
+      <li>Ничего не теряется между направлениями и ответственными.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">09</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Доверие</div><div class="rule"></div>
+    <h2>Проверяемость по умолчанию</h2>
+    <ul>
+      <li><b>Каждый</b> вывод — со ссылкой на источник (документ, страница, пункт).</li>
+      <li>Юрист проверяет за секунды, а не перечитывает договор.</li>
+      <li>Никакого «чёрного ящика»: видно, на чём основан вывод о риске.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">10</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Главное</div><div class="rule"></div>
+    <h2>Безопасность и суверенность</h2>
+    <ul>
+      <li><b>Полностью на вашем сервере.</b> Документы холдинга не покидают контур; интернет не требуется.</li>
+      <li>Совместимо с режимом <b>коммерческой тайны</b> и требованиями <b>152-ФЗ</b>.</li>
+      <li>Разграничение доступа, журналирование, изоляция по направлениям.</li>
+      <li>Вы контролируете данные на каждом шаге.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">11</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Внедрение</div><div class="rule"></div>
+    <h2>Как мы начинаем</h2>
+    <table>
+      <tr><th>Этап</th><th>Содержание</th><th>Срок</th></tr>
+      <tr><td><b>1. Пилот</b></td><td>Развёртывание в вашем контуре, настройка форматов, демонстрация на реальных договорах и документах</td><td>2–3 недели</td></tr>
+      <tr><td><b>2. Оценка</b></td><td>Измерение результата по согласованным критериям</td><td>1 неделя</td></tr>
+      <tr><td><b>3. Внедрение</b></td><td>Подключение архива, интеграция в рабочий процесс, обучение</td><td>по итогам</td></tr>
+      <tr><td><b>4. Сопровождение</b></td><td>Поддержка, обновления, развитие сценариев</td><td>регулярно</td></tr>
+    </table>
+    <div class="foot"><span></span><span class="num">12</span></div>
+  </section>
+
+  <section class="slide">
+    <div class="kicker">Почему мы · и границы</div><div class="rule"></div>
+    <h2>Отличия и честные рамки</h2>
+    <ul>
+      <li><b>Суверенность</b> — единственный подход, совместимый с коммерческой тайной холдинга.</li>
+      <li><b>Русский язык и юридические тексты</b> — не адаптированный западный продукт.</li>
+      <li><b>Работает на вашем железе</b> — без обязательной дорогой GPU-инфраструктуры.</li>
+      <li><b>Ответственность — за юристом.</b> Платформа готовит черновики и подсвечивает риски; решение принимает специалист. Выводы проверяемы по ссылкам.</li>
+    </ul>
+    <div class="foot"><span></span><span class="num">13</span></div>
+  </section>
+
+  <section class="slide title">
+    <div class="kicker">Следующий шаг</div>
+    <h1>Пилот на ваших документах</h1>
+    <div class="lead">Разворачиваем платформу в вашем контуре, берём набор реальных договоров и документов и показываем анализ рисков, карту договора, контроль сроков и подготовку документов — на живых материалах, с измеримым результатом.</div>
+    <p class="quote" style="margin-top:2rem;">Договоримся о дате старта.</p>
+    <div class="foot"><span></span><span>2026</span></div>
+  </section>
+
+</div>
+<div class="hint">← → для навигации · F11 полный экран</div>
+<script>
+  const slides=[...document.querySelectorAll('.slide')];let i=0;
+  function go(n){i=Math.max(0,Math.min(slides.length-1,n));slides[i].scrollIntoView({behavior:'smooth'});}
+  addEventListener('keydown',e=>{
+    if(['ArrowRight','ArrowDown','PageDown',' '].includes(e.key)){e.preventDefault();go(i+1);}
+    if(['ArrowLeft','ArrowUp','PageUp'].includes(e.key)){e.preventDefault();go(i-1);}
+    if(e.key==='Home')go(0);if(e.key==='End')go(slides.length-1);});
+  const io=new IntersectionObserver(es=>es.forEach(x=>{if(x.isIntersecting)i=slides.indexOf(x.target);}),{threshold:.6});
+  slides.forEach(s=>io.observe(s));
+</script>
+</body>
+</html>
