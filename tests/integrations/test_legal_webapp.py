@@ -46,6 +46,10 @@ def test_upload_analyze_then_report_and_listing(tmp_path):
     assert "поставка" in r.text                        # card field
     assert "форс-мажор" in r.text                      # deterministic missing-clause
     assert "п. 9.9" in r.text                          # deterministic broken-reference
+    assert "Скачать DOCX" in r.text and "window.print()" in r.text   # export/print affordances
+    docx = client.get("/legal/doc/1/docx")
+    assert docx.status_code == 200 and docx.content[:2] == b"PK"      # downloadable .docx
+    assert "wordprocessingml" in docx.headers["content-type"]
     home = client.get("/").text
     assert "dogovor.txt" in home and "✔" in home       # listed as analyzed
 

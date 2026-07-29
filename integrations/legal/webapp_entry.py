@@ -11,6 +11,7 @@ import os
 from service.config import RagConfig
 from service.llm import make_stream_fn
 from service.rag import build_index
+from integrations.legal.auth import parse_users
 from integrations.legal.store import LegalStore
 from integrations.legal.webapp import create_legal_app, scan_folder
 
@@ -40,7 +41,10 @@ _index = build_index([], embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
 app = create_legal_app(_stream, store=_store, index=_index,
                        upload_dir=os.getenv("LEGAL_UPLOAD_DIR", "/data/uploads"),
                        embed_fns=_embed_fns,
-                       password=os.getenv("LEGAL_PASSWORD"),   # set to require login (unset = open)
+                       # LEGAL_USERS='alice:pw:lawyer,bob:pw:viewer' (roles) OR LEGAL_PASSWORD (single);
+                       # unset = open (demo).
+                       users=parse_users(os.getenv("LEGAL_USERS")) or None,
+                       password=os.getenv("LEGAL_PASSWORD"),
                        secret=os.getenv("LEGAL_SECRET"))
 
 # warm the model so the first real request isn't cold
