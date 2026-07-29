@@ -204,3 +204,67 @@ def run_e2e(model_path, question="когда митап по нетворкин�
         total.append(t1 - t0)
     return {"ttft_s": store.summarize(ttft, higher_is_better=False),
             "answer_s": store.summarize(total, higher_is_better=False)}
+
+
+# --------------------------------------------------------------------- answer quality
+
+def run_answers(model_path, repeats=1, budget_tokens=448, max_tokens=128, threads=None,
+                chat_format=None, backend=None, llm_url=None, exact_budget=True):
+    """Grade real generated answers on the RU golden set (see bench/answers.py).
+
+    `repeats=1` by default: generation is the expensive part, and the metrics are graded at
+    temperature 0.2 so the variance that matters is between MODELS, not between reruns. Bump it
+    when comparing two models whose scores land within one question of each other (1/6 = 0.17
+    on this set, which is coarse — treat it as a guard against catastrophe, not a leaderboard).
+    """
+    from spike.atlanty_retrieval_eval import CORPUS
+    from integrations.atlanty.etl import build_docs
+    from service.rag import build_index, retrieve_and_pack
+    from service.llm import Streamer, make_stream_fn, resolve_budget_unit
+    from service.config import RagConfig
+    from . import answers as A
+    from .fingerprint import cpu_count_physical
+
+    cfg = RagConfig()
+    cfg.model_path = model_path
+    cfg.threads = cfg.threads_batch = threads or cpu_count_physical()
+    if chat_format is not None:
+        cfg.chat_format = chat_format
+    if backend is not None:
+        cfg.llm_backend = backend
+    if llm_url is not None:
+        cfg.llm_url = llm_url
+    cfg.budget_unit = "exact" if exact_budget else "words"
+    token_fn, tpw = resolve_budget_unit(cfg)
+
+    idx = build_index(build_docs(CORPUS))
+    streamer = Streamer(make_stream_fn(cfg=cfg))
+    system = ("Отвечай кратко и только по контексту, по-русски. "
+              "Если в контексте нет ответа, скажи «нет информации».")
+
+    per_run, samples = [], []
+    for _ in range(repeats):
+        graded = []
+        for question, accepted, forbidden in A.RU_ANSWER_SET:
+            context, _links = retrieve_and_pack(idx, question, domain=[], fresh=False,
+                                                budget_tokens=budget_tokens, retrieve_k=20,
+                                                rerank_top=5, token_count_fn=token_fn,
+                                                tokens_per_word=tpw)
+            answer = "".join(streamer.stream(system, context, question, max_tokens)).strip()
+            graded.append(A.grade(answer, accepted, forbidden))
+            samples.append({"q": question, "a": answer[:300]})
+        per_run.append(A.score(graded))
+
+    out = {}
+    for metric, hib in (("answer_accuracy", True), ("ru_ratio", True),
+                        ("false_abstain_rate", False), ("forbidden_rate", False)):
+        vals = [r[metric] for r in per_run if r[metric] is not None]
+        # Aggregate with the MEDIAN, not best-of-N: for quality, best-of-N would report the
+        # luckiest sampling run as the model's score. Speed uses best-of-N because interference
+        # only ever makes a machine look slower; sampling can make a model look better.
+        summary = store.summarize(vals, higher_is_better=hib)
+        if summary is not None:
+            summary["best"] = summary["median"]
+        out[metric] = summary
+    out["_samples"] = samples
+    return out

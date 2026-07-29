@@ -29,7 +29,7 @@ def _now_iso():
 
 def _collect(args):
     wanted = [s.strip() for s in args.suites.split(",") if s.strip()]
-    need_runtime = any(s in ("gen", "e2e") for s in wanted)
+    need_runtime = any(s in ("gen", "e2e", "answers") for s in wanted)
     fp = fingerprint.collect(with_runtime=True)
     record = {
         "timestamp": _now_iso(),
@@ -46,7 +46,7 @@ def _collect(args):
         print("error: --model is required for the 'gen'/'e2e' suites", file=sys.stderr)
         return None
 
-    unknown = [s for s in wanted if s not in ("retrieval", "tokenizer", "gen", "e2e")]
+    unknown = [s for s in wanted if s not in ("retrieval", "tokenizer", "gen", "e2e", "answers")]
     if unknown:
         print(f"error: unknown suite(s): {', '.join(unknown)}", file=sys.stderr)
         return None
@@ -82,6 +82,11 @@ def _run_suites(record, wanted, args):
             elif name == "e2e":
                 record["suites"][name] = suites.run_e2e(
                     args.model, repeats=args.repeats, threads=args.threads)
+            elif name == "answers":
+                record["suites"][name] = suites.run_answers(
+                    args.model, repeats=args.answer_repeats, threads=args.threads,
+                    chat_format=args.chat_format, backend=args.backend,
+                    llm_url=args.llm_url)
         except Exception as ex:
             # A suite that cannot run (missing model, no network for the embedder) must not
             # void the suites that CAN — the record keeps the failure explicitly so a later
@@ -200,8 +205,15 @@ def build_parser():
 
     run = sub.add_parser("run", help="run suites and compare against the pinned baseline")
     run.add_argument("--suites", default="retrieval",
-                     help="comma list: retrieval,tokenizer,gen,e2e")
-    run.add_argument("--model", default=None, help="GGUF path (required for gen/e2e)")
+                     help="comma list: retrieval,tokenizer,gen,e2e,answers")
+    run.add_argument("--model", default=None,
+                     help="GGUF path (required for gen/e2e/answers)")
+    run.add_argument("--answer-repeats", dest="answer_repeats", type=int, default=1,
+                     help="repeats for the 'answers' suite (generation is expensive)")
+    run.add_argument("--chat-format", dest="chat_format", default=None,
+                     help="override RAG_CHAT_FORMAT (empty string = auto-detect from the GGUF)")
+    run.add_argument("--backend", default=None, help="inproc | llama-server | ollama")
+    run.add_argument("--llm-url", dest="llm_url", default=None)
     run.add_argument("--tokenizers", default=None, help="comma list of HF tokenizer ids")
     run.add_argument("--label", default=None)
     run.add_argument("--repeats", type=int, default=3)
