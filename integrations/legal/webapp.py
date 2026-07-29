@@ -1,0 +1,163 @@
+"""Legal appliance — self-contained on-prem web application.
+
+Composes the domain-agnostic core (service.rag search index) with the legal pipeline
+(integrations.legal: analyze_document, review, render_report) behind a server-rendered UI (no
+external CDN — works offline in the customer's contour). One factory, model injected via stream_fn,
+so it's testable with a fake and runs on any backend.
+
+Endpoints:
+  GET  /                     home: upload form + search + document list
+  POST /legal/analyze        upload a document -> ingest, analyze, index, store -> report
+  GET  /legal/doc/{id}       stored risk report (render_report)
+  GET  /legal/search?q=      semantic search over indexed documents (results with page citations)
+  GET  /health
+"""
+import html
+import os
+
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from service.rag import build_index, retrieve_and_pack
+from service.review import review_document
+from service.documents import ingest_document
+from integrations.legal.pipeline import analyze_document
+from integrations.legal.report import render_report
+from integrations.legal.store import LegalStore
+
+_CSS = """<style>
+:root{--navy:#14243f;--slate:#5c6b7f;--gold:#b0894f;--mist:#f5f7fa;--line:#e3e8ef;}
+*{box-sizing:border-box;} body{font-family:"Segoe UI",Arial,sans-serif;color:#1f2833;margin:0;background:#eef1f5;}
+.wrap{max-width:1100px;margin:0 auto;padding:0 0 40px;}
+.top{background:linear-gradient(135deg,#14243f,#0c1626);color:#fff;padding:22px 34px;}
+.top h1{font-family:Georgia,serif;font-size:23px;} .top .s{color:#9fb0c6;font-size:13px;margin-top:4px;}
+.card{background:#fff;margin:22px 34px;padding:22px 26px;border-radius:10px;box-shadow:0 2px 12px rgba(20,36,63,.06);}
+h2{font-family:Georgia,serif;color:var(--navy);font-size:17px;margin:0 0 12px;}
+input,button{font:inherit;} input[type=text]{width:70%;padding:9px 12px;border:1px solid var(--line);border-radius:6px;}
+input[type=file]{padding:8px 0;} button{background:var(--navy);color:#fff;border:0;border-radius:6px;padding:9px 18px;cursor:pointer;}
+button:hover{background:#1d3357;} table{border-collapse:collapse;width:100%;font-size:14px;} td,th{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);}
+th{color:var(--slate);font-family:Georgia,serif;} a{color:#1d3357;} .muted{color:var(--slate);font-size:13px;}
+.hit{border-left:3px solid var(--gold);padding:8px 12px;margin:8px 0;background:var(--mist);border-radius:0 6px 6px 0;}
+.hit .src{color:var(--slate);font-size:12px;} .pill{background:#eef1f5;color:var(--slate);border-radius:4px;padding:1px 7px;font-size:12px;}
+</style>"""
+
+
+def _page(body: str) -> str:
+    return (f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>Юридический ассистент</title>{_CSS}</head><body><div class="wrap">'
+            f'<div class="top"><h1>Юридический ассистент</h1>'
+            f'<div class="s">Анализ договоров и поиск по документам · на вашем сервере</div></div>'
+            f'{body}</div></body></html>')
+
+
+_SUPPORTED = (".pdf", ".docx", ".txt", ".md")
+
+
+def scan_folder(app: FastAPI, folder: str) -> int:
+    """Analyze supported documents in `folder` that aren't already known (by source name). Returns
+    how many new documents were analyzed. Used for watched-folder / SMB-share intake at startup."""
+    if not folder or not os.path.isdir(folder):
+        return 0
+    known = {d["source"] for d in app.state.store.list_documents()}
+    n = 0
+    for name in sorted(os.listdir(folder)):
+        if name.lower().endswith(_SUPPORTED) and name not in known:
+            try:
+                app.state.analyze(os.path.join(folder, name))
+                n += 1
+            except Exception as ex:                            # one bad file must not stop intake
+                app.state.store.log("intake_error", f"{name}: {ex}")
+    return n
+
+
+def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
+                     embed_fns=None, budget_tokens: int = 500) -> FastAPI:
+    app = FastAPI(title="Legal appliance")
+    st = store or LegalStore(":memory:")
+    idx = index if index is not None else build_index([], embed_fns=embed_fns)
+    os.makedirs(upload_dir, exist_ok=True)
+
+    def analyze_and_store(path: str):
+        docs = ingest_document(path)
+        res = analyze_document(docs, stream_fn)
+        full = "\n".join(d.get("text", "") for d in docs)
+        res["review"] = review_document(stream_fn, full)
+        doc_id = st.add_document(res.get("source") or os.path.basename(path), res.get("pages", 0))
+        st.save_analysis(doc_id, res)
+        st.log("analyze", f"{res.get('source')} -> doc {doc_id}")
+        idx.ingest_docs(docs)                                  # add to the search index
+        return doc_id
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "documents": len(st.list_documents()), "chunks": len(idx)}
+
+    @app.get("/", response_class=HTMLResponse)
+    def home():
+        rows = "".join(
+            f'<tr><td>{d["id"]}</td><td>{html.escape(d["source"])}</td><td>{d["pages"] or "—"}</td>'
+            f'<td>{"✔" if d["analyzed"] else "—"}</td>'
+            f'<td>{"<a href=/legal/doc/"+str(d["id"])+">отчёт</a>" if d["analyzed"] else ""}</td></tr>'
+            for d in st.list_documents()) or '<tr><td colspan=5 class="muted">пока нет документов</td></tr>'
+        body = f"""
+        <div class="card"><h2>Загрузить договор на анализ</h2>
+          <form action="/legal/analyze" method="post" enctype="multipart/form-data">
+            <input type="file" name="file" accept=".pdf,.docx,.txt" required>
+            <button type="submit">Проанализировать</button>
+          </form>
+          <div class="muted" style="margin-top:8px;">PDF / Word / текст. Обработка локально; данные не покидают контур.</div>
+        </div>
+        <div class="card"><h2>Поиск по документам</h2>
+          <form action="/legal/search" method="get">
+            <input type="text" name="q" placeholder="например: где условие о неустойке свыше 1%?">
+            <button type="submit">Искать</button>
+          </form>
+        </div>
+        <div class="card"><h2>Документы</h2>
+          <table><tr><th>#</th><th>Документ</th><th>Стр.</th><th>Анализ</th><th></th></tr>{rows}</table>
+        </div>"""
+        return _page(body)
+
+    @app.post("/legal/analyze")
+    async def analyze(file: UploadFile = File(...)):
+        dest = os.path.join(upload_dir, os.path.basename(file.filename or "document"))
+        with open(dest, "wb") as fh:
+            fh.write(await file.read())
+        st.log("upload", os.path.basename(dest))
+        doc_id = analyze_and_store(dest)
+        return RedirectResponse(f"/legal/doc/{doc_id}", status_code=303)
+
+    @app.get("/legal/doc/{doc_id}", response_class=HTMLResponse)
+    def doc(doc_id: int):
+        res = st.get_analysis(doc_id)
+        if res is None:
+            return HTMLResponse(_page('<div class="card">Документ не найден. <a href="/">На главную</a></div>'), status_code=404)
+        return HTMLResponse(render_report(res))
+
+    app.state.store = st
+    app.state.index = idx
+    app.state.analyze = analyze_and_store      # exposed so folder-intake can reuse it
+
+    @app.get("/legal/search", response_class=HTMLResponse)
+    def search(q: str = ""):
+        hits_html = '<div class="muted">Введите запрос.</div>'
+        if q.strip():
+            _, links = retrieve_and_pack(idx, q, domain=[], fresh=False, budget_tokens=budget_tokens)
+            st.log("search", q)
+            if links:
+                hits_html = "".join(
+                    f'<div class="hit"><div>{html.escape(l.get("title") or l.get("ref_id") or "")}'
+                    + (f' <span class="pill">стр. {l["page"]}</span>' if l.get("page") is not None else "")
+                    + f'</div><div class="src">{html.escape(str(l.get("ref_id") or ""))}</div></div>'
+                    for l in links)
+            else:
+                hits_html = '<div class="muted">Ничего не найдено.</div>'
+        body = f"""<div class="card"><h2>Поиск: {html.escape(q)}</h2>
+          <form action="/legal/search" method="get"><input type="text" name="q" value="{html.escape(q)}">
+          <button>Искать</button></form></div>
+          <div class="card">{hits_html}</div>
+          <div class="card muted"><a href="/">← На главную</a></div>"""
+        return _page(body)
+
+    return app

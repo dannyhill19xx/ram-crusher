@@ -1,0 +1,9 @@
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+pydantic==2.*
+llama-cpp-python==0.3.*
+snowballstemmer==2.*
+fastembed==0.4.*            # hybrid dense retriever for search (ONNX, CPU)
+python-multipart==0.0.*     # document upload
+pypdf==6.*                  # PDF ingestion
+python-docx==1.*            # DOCX ingestion
