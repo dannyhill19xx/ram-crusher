@@ -10,18 +10,44 @@ from ramcrusher.budget import MemoryBudget
 GB = 1000 ** 3
 
 # Q4_K_M weight sizes are approximate; verified against the GGUF at load. GQA-aware KV heads.
+#
+# `dtype_bytes` is the KV CACHE element size, not the weight quantization (weights are given
+# separately as weight_bytes). Every entry here used to say 0.5 (int4) while the service runs
+# llama.cpp with its default f16 KV and sets no -ctk/-ctv — so MemoryBudget, the never-swap
+# guard, under-counted the KV cache by exactly 4x. Harmless at the shipped n_ctx=2048 (29 MB
+# claimed vs 118 MB real for the 7B) and dangerous at the context lengths this project exists
+# for: at 128k it is 1.9 GB claimed vs 7.5 GB real, i.e. the guard would authorise a context
+# that OOMs the box. Corrected to 2.0 on 2026-07-29. If KV quantization is ever enabled
+# (-ctk q8_0), change this field IN THE SAME COMMIT.
 MODELS = {
     # NOTE: qwen2.5-3b is license qwen-research (NON-COMMERCIAL) — do NOT ship it for a paid
     # club. 7b is Apache-2.0. The RU-adapted models below are Apache-2.0 + Russian-dense tokenizer.
     "qwen2.5-7b": ModelProfile(name="qwen2.5-7b-instruct-q4", n_layers=28, n_kv_heads=4,
-                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(4.7 * GB)),
+                               head_dim=128, dtype_bytes=2.0, weight_bytes=int(4.7 * GB)),
     "qwen2.5-3b": ModelProfile(name="qwen2.5-3b-instruct-q4", n_layers=36, n_kv_heads=2,
-                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(2.0 * GB)),
+                               head_dim=128, dtype_bytes=2.0, weight_bytes=int(2.0 * GB)),
     # variant B — Russian-dense tokenizer, Apache-2.0, first-party GGUF (verified 2026-07-09):
     "ruadapt-qwen3-4b": ModelProfile(name="ruadapt-qwen3-4b-instruct-q4", n_layers=36, n_kv_heads=8,
-                                     head_dim=128, dtype_bytes=0.5, weight_bytes=int(2.6 * GB)),
+                                     head_dim=128, dtype_bytes=2.0, weight_bytes=int(2.6 * GB)),
     "t-lite-2.1": ModelProfile(name="t-lite-it-2.1-q4", n_layers=36, n_kv_heads=8,
-                               head_dim=128, dtype_bytes=0.5, weight_bytes=int(5.1 * GB)),
+                               head_dim=128, dtype_bytes=2.0, weight_bytes=int(5.1 * GB)),
+    # MoE + MLA + RU-native tokenizer, MIT, first-party GGUF (measured 2026-07-29:
+    # decode 15.0 t/s vs the 7B's 7.3 while being a LARGER 10.67B model -- decode reads only
+    # the ~1.8B active params. See docs/optimization/2026-07-29-moe-gigachat.md).
+    # Metadata read from the GGUF: block_count 26, head_count_kv 1, key_length 576,
+    # value_length 512, kv_lora_rank 512, 64 experts / 4 used + 1 shared.
+    # head_dim=544 is a MODELLING CONVENTION, not a real head size: kv_growing_bytes_per_token
+    # computes 2*layers*kv_heads*head_dim*dtype, which assumes K and V share a dimension. MLA's
+    # do not (K=576, V=512), so head_dim is set to their mean and the formula's factor 2
+    # reconstructs the true 1088 elements per layer per token.
+    "gigachat3.1-10b-a1.8b": ModelProfile(
+        name="gigachat3.1-10b-a1.8b-q4_K_M", n_layers=26, n_kv_heads=1, head_dim=544,
+        dtype_bytes=2.0, weight_bytes=6_474_702_976,
+        # Bytes read per decode step. Derived from the advertised active/total param ratio
+        # (1.8B of 10.67B) applied to the quantized file size -- an estimate, not a measurement;
+        # the measured 15.0 t/s implies ~16 GB/s effective, inside this box's measured 23-34 GB/s
+        # band once MoE's scattered expert gather is accounted for.
+        active_weight_bytes=int(6_474_702_976 * 1.8 / 10.67)),
 }
 
 

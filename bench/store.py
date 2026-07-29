@@ -44,6 +44,13 @@ METRIC_META = {
     # Quality has NO floor: a recall drop matters at any absolute value.
     "recall_at_3":      {"higher_is_better": True,  "gate": True,  "floor": 0.0},
     "mrr":              {"higher_is_better": True,  "gate": True,  "floor": 0.0},
+    # Generation quality (bench/answers.py). Also gates: swapping the model is the biggest CPU
+    # speed lever, and retrieval metrics are model-independent, so without these a model change
+    # could trade away correctness or drift out of Russian and the harness would call it a win.
+    "answer_accuracy":  {"higher_is_better": True,  "gate": True,  "floor": 0.0},
+    "ru_ratio":         {"higher_is_better": True,  "gate": True,  "floor": 0.0},
+    "false_abstain_rate": {"higher_is_better": False, "gate": True, "floor": 0.0},
+    "forbidden_rate":   {"higher_is_better": False, "gate": True,  "floor": 0.0},
     "tokens_per_word":  {"higher_is_better": False, "gate": False, "floor": 0.0},
 }
 
