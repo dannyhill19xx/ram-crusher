@@ -43,6 +43,9 @@ def read_vault(vault_dir) -> list[dict]:
             continue
         rel = path.relative_to(root)
         domain_id = rel.parts[0] if len(rel.parts) > 1 else ""
-        docs.append({"kind": "note", "ref_id": str(rel), "domain_id": domain_id,
+        # as_posix(): ref_id is a STABLE cross-platform identifier (link dedup, cache keys,
+        # persisted mappings) -- str(rel) would emit "raw\a.md" on Windows and "raw/a.md" on
+        # Linux for the same note, so the same vault would index under two different ids.
+        docs.append({"kind": "note", "ref_id": rel.as_posix(), "domain_id": domain_id,
                      "title": title, "text": body})
     return docs

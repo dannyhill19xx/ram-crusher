@@ -34,6 +34,13 @@ class RagConfig:
     # RAG context budget: small => fast TTFT, but too small clips chunks and starves grounding
     # (2026 repos send 3-8 full chunks). ~448 balances TTFT vs faithfulness on this box.
     rag_context_tokens: int = int(os.getenv("RAG_CONTEXT_TOKENS", "448"))
+    # Unit that `rag_context_tokens` is spent in. "exact" = the model's own tokenizer
+    # (vocab-only load, ~1s/89MB, the honest default for a token-labelled budget); "words" =
+    # the historical whitespace-word proxy, which on Russian admits ~3.2x the tokens it claims
+    # and so multiplies prefill/TTFT by the same factor; a float (e.g. "3.2") = calibrated
+    # estimate without loading a tokenizer. Kept configurable because changing the unit changes
+    # how much context fits, i.e. it is a quality/latency trade an operator must own.
+    budget_unit: str = os.getenv("RAG_BUDGET_UNIT", "exact")
     n_ctx: int = int(os.getenv("RAG_N_CTX", "2048"))          # llama.cpp KV cap (bounds RAM)
     max_tokens: int = int(os.getenv("RAG_MAX_TOKENS", "384"))  # bound decode time
     retrieve_k: int = int(os.getenv("RAG_RETRIEVE_K", "20"))   # retrieve wide, rerank cuts down

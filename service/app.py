@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from service.config import RagConfig
-from service.llm import Streamer
+from service.llm import Streamer, resolve_budget_unit
 from service.metrics import Metrics
 from service.rag import retrieve_and_pack, build_index
 from service.tenant import DEFAULT_SYSTEM_PROMPT, Tenant, TenantRegistry
@@ -117,6 +117,11 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, doc_provider=N
     # simple single-customer deployments and every pre-multi-tenancy test).
     state = {"store": store, "streamer": Streamer(stream_fn) if stream_fn else None,
              "reranker": reranker, "cache": cache}
+    # Resolve the retrieval budget's UNIT once at startup (a vocab-only tokenizer load, ~1s)
+    # rather than per request. Tests that inject a fake stream_fn get the cheap word/ratio
+    # path automatically, since resolve_budget_unit only loads a tokenizer when cfg names a
+    # readable model_path.
+    _budget_token_fn, _budget_tokens_per_word = resolve_budget_unit(cfg)
     gen_lock = threading.Lock()          # single-flight: one generation at a time (4 vCPU / swap-0)
     limiter = _RateLimiter(cfg.rate_limit_per_min)
     metrics = Metrics()
@@ -262,7 +267,9 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, doc_provider=N
                         tenant_store, req.question, req.domain, req.fresh,
                         cfg.rag_context_tokens, reranker=tenant_reranker,
                         retrieve_k=cfg.retrieve_k, rerank_top=cfg.rerank_top,
-                        rerank_min_score=cfg.rerank_min_score, intent_rules=tenant_intent)
+                        rerank_min_score=cfg.rerank_min_score, intent_rules=tenant_intent,
+                        token_count_fn=_budget_token_fn,
+                        tokens_per_word=_budget_tokens_per_word)
                     parts = []
                     for delta in state["streamer"].stream(
                             tenant_prompt, context, req.question, req.max_tokens or cfg.max_tokens):

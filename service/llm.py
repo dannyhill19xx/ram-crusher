@@ -50,6 +50,61 @@ def make_stream_fn(injected=None, cfg=None):
     return _inproc_stream_fn(cfg)
 
 
+def make_token_counter(cfg):
+    """Return `count(text) -> int` using the MODEL'S OWN tokenizer, or None if unavailable.
+
+    Loads the GGUF with `vocab_only=True`: measured 1.08 s and 89 MB RSS for the 3B on the dev
+    box (no weights are read), so an exact token count is affordable even on the swap-0 target
+    — and it is backend-independent, unlike reaching into the llama-server process.
+
+    Why exact counts matter: the retrieval budget decides how much text enters the prompt, and
+    prefill is linear in real tokens. A budget enforced in whitespace words admits ~3x its
+    stated token count on Russian, which silently triples TTFT (see service/rag.py).
+    """
+    path = getattr(cfg, "model_path", None)
+    if not path:
+        return None
+    try:
+        from llama_cpp import Llama
+        vocab = Llama(model_path=path, vocab_only=True, verbose=False)
+    except Exception as ex:
+        print(f"[rag] exact token counting unavailable ({ex}); budget stays in its "
+              f"configured unit", flush=True)
+        return None
+
+    def _count(text):
+        return len(vocab.tokenize(text.encode("utf-8"), add_bos=False))
+    return _count
+
+
+def resolve_budget_unit(cfg):
+    """cfg.budget_unit -> (token_count_fn, tokens_per_word) for service.rag.retrieve_and_pack.
+
+    Falls back from "exact" to a calibrated ratio if no tokenizer can be loaded, so a missing
+    GGUF degrades the budget's ACCURACY without changing its unit by 3x behind the operator's
+    back. An unrecognised value is a configuration error and raises rather than silently
+    picking a unit.
+    """
+    unit = (getattr(cfg, "budget_unit", "exact") or "exact").strip().lower()
+    if unit == "words":
+        return None, None
+    if unit == "exact":
+        counter = make_token_counter(cfg)
+        if counter is not None:
+            return counter, None
+        from service.rag import RU_TOKENS_PER_WORD_FALLBACK
+        print(f"[rag] budget_unit=exact but no tokenizer; using the measured RU ratio "
+              f"{RU_TOKENS_PER_WORD_FALLBACK}x instead of raw words", flush=True)
+        return None, RU_TOKENS_PER_WORD_FALLBACK
+    try:
+        ratio = float(unit)
+    except ValueError:
+        raise ValueError(f"RAG_BUDGET_UNIT must be 'exact', 'words' or a float, got {unit!r}")
+    if ratio <= 0:
+        raise ValueError(f"RAG_BUDGET_UNIT ratio must be > 0, got {ratio}")
+    return None, ratio
+
+
 def _inproc_stream_fn(cfg):
     from llama_cpp import Llama
     draft = None
