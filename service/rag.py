@@ -13,8 +13,77 @@ from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
 
-_WORDS = lambda s: len(s.split())          # word-count token proxy (llama.cpp enforces n_ctx)
+_WORDS = lambda s: len(s.split())
 _policy = KnapsackPolicy()
+
+# Measured on the club corpus with the Qwen2.5 tokenizer (2026-07-29): 138 words -> 444
+# tokens. Russian is token-expensive on a non-RU-dense tokenizer, so the historical
+# word-count proxy under-counts the budget by ~3x. Used only as a LAST-RESORT default when
+# neither an exact counter nor a calibrated ratio is supplied; calibrate per corpus+model
+# with calibrate_tokens_per_word() instead of trusting this constant.
+RU_TOKENS_PER_WORD_FALLBACK = 3.2
+
+
+def calibrate_tokens_per_word(texts, token_count_fn):
+    """Measure this corpus+tokenizer's real tokens-per-word ratio. Returns None for an
+    empty corpus rather than a fake 1.0 — an uncalibrated ratio must be visibly absent."""
+    words = tokens = 0
+    for text in texts:
+        w = len(text.split())
+        if not w:
+            continue
+        words += w
+        tokens += token_count_fn(text)
+    return (tokens / words) if words else None
+
+
+def _cost_of(text, token_count_fn, tokens_per_word):
+    """Cost of arbitrary text in the budget's unit (no chunk to memoise on)."""
+    if token_count_fn is not None:
+        return int(token_count_fn(text))
+    if tokens_per_word:
+        return max(1, int(round(_WORDS(text) * tokens_per_word)))
+    return _WORDS(text)
+
+
+def _truncate_to_budget(text, budget, token_count_fn, tokens_per_word):
+    """Longest whitespace-word prefix of `text` whose cost fits `budget` ("" if even one
+    word does not). Words are the cut unit so the clip never lands mid-token and the text
+    stays readable; the search is a bisection over word count, so an exact tokenizer is
+    called O(log n) times rather than once per word."""
+    words = text.split()
+    if not words:
+        return ""
+    if _cost_of(text, token_count_fn, tokens_per_word) <= budget:
+        return text
+    lo, hi = 0, len(words)                 # invariant: lo words fit (or lo==0), hi does not
+    while lo < hi - 1:
+        mid = (lo + hi) // 2
+        if _cost_of(" ".join(words[:mid]), token_count_fn, tokens_per_word) <= budget:
+            lo = mid
+        else:
+            hi = mid
+    if lo == 0:
+        # Even the first word overruns the budget: nothing honest fits.
+        return "" if _cost_of(words[0], token_count_fn, tokens_per_word) > budget else words[0]
+    return " ".join(words[:lo])
+
+
+def _chunk_cost(chunk, token_count_fn, tokens_per_word):
+    """Cost of a chunk in the budget's unit, most-accurate source first.
+
+    1. `token_count_fn` -> EXACT model tokens, memoised on the chunk (one tokenizer call per
+       chunk for the life of the index, so per-query cost is zero after warm-up).
+    2. `tokens_per_word` -> calibrated estimate, no tokenizer needed.
+    3. neither -> raw word count (historical behaviour; the budget then means WORDS).
+    """
+    if token_count_fn is not None:
+        if chunk.n_tokens is None:
+            chunk.n_tokens = int(token_count_fn(chunk.text))
+        return chunk.n_tokens
+    if tokens_per_word:
+        return max(1, int(round(_WORDS(chunk.text) * tokens_per_word)))
+    return _WORDS(chunk.text)
 
 
 def build_index(docs, chunk_tokens=256, overlap=32, embed_fns=None,
@@ -45,7 +114,7 @@ def _fresh_boost(chunk, score):
 
 def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_tokens,
                       reranker=None, retrieve_k=20, rerank_top=5, rerank_min_score=None,
-                      intent_rules=()):
+                      intent_rules=(), token_count_fn=None, tokens_per_word=None):
     """Return (prompt, links). Retrieve WIDE (BM25, retrieve_k), optionally rerank and keep
     only the top `rerank_top` (shrinks the prompt -> cuts prefill/TTFT), then knapsack-pack
     under the token budget. `rerank_min_score` (if set) DROPS reranked chunks below that
@@ -57,7 +126,13 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
     a rule's pattern, chunks of that `kind` float above equally/near-relevant chunks of other
     kinds (a query-aware classifier, cheaper than a second model call). Empty by default: a
     tenant with no domain-specific `kind` vocabulary
-    just doesn't pass any, and retrieval falls back to pure relevance order."""
+    just doesn't pass any, and retrieval falls back to pure relevance order.
+
+    `budget_tokens` is spent in whichever unit the cost source implies, so pick one
+    deliberately: pass `token_count_fn` (e.g. service.llm.make_token_counter) for a budget in
+    REAL model tokens, `tokens_per_word` for a calibrated estimate, or neither to keep the
+    historical word-count behaviour. This matters more than it looks — on Russian the two units
+    differ ~3x (measured), and prefill (hence TTFT) is linear in real tokens, not in words."""
     scored = store.retrieve_scored(question, k=retrieve_k)
     domain_set = set(domain or [])
     surviving = []                                   # [(chunk, relevance_score)]
@@ -93,21 +168,40 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
         pack_score = float(n - idx)
         if fresh:
             pack_score = _fresh_boost(chunk, pack_score)
-        cand = Candidate(text=chunk.text, tokens=_WORDS(chunk.text), score=pack_score)
+        cost = _chunk_cost(chunk, token_count_fn, tokens_per_word)
+        cand = Candidate(text=chunk.text, tokens=cost, score=pack_score)
         cand_chunk.append((cand, chunk)); real[id(cand)] = rel
     by_id = {id(c): ch for c, ch in cand_chunk}
     sel = _policy.select([c for c, _ in cand_chunk], budget=budget_tokens)
-    kept_chunks = [by_id[id(c)] for c in sel.kept]
+    kept = list(sel.kept)
+    clipped_text = {}
+    if not kept and cand_chunk and budget_tokens > 0:
+        # A budget must CLIP, not annihilate. KnapsackPolicy drops every item that exceeds the
+        # budget, so a single relevant chunk larger than the whole budget yields an empty
+        # context and the model answers "нет информации" while the evidence sits right there.
+        # This was masked while the budget was counted in words (~3x smaller than real tokens
+        # on Russian): at the production defaults chunk_tokens=256 words is ~586 real tokens,
+        # i.e. bigger than a 448-token budget, so truthful accounting turns EVERY answer into
+        # an abstain. Keep the best candidate, truncated to fit — losing a chunk's tail beats
+        # losing the answer.
+        best_cand, best_chunk = max(cand_chunk, key=lambda pair: pair[0].score)
+        clipped = _truncate_to_budget(best_chunk.text, budget_tokens,
+                                      token_count_fn, tokens_per_word)
+        if clipped:
+            kept = [best_cand]
+            clipped_text[id(best_cand)] = clipped
+    kept_chunks = [(by_id[id(c)], clipped_text.get(id(c))) for c in kept]
     # Return only the retrieved CONTEXT block; the caller passes (system, context, question)
     # to the chat template so the model gets proper role turns (no prompt leak / looping).
     # Page-level provenance (P0): when a chunk carries a page, prefix it with a citation tag so the
     # model can attribute claims to "стр. N" of a specific document; unpaged chunks are unchanged.
     def _cite(ch):
         return f"[{ch.title or ch.source}, стр. {ch.page}] " if ch.page is not None else ""
-    context = "\n\n".join(_cite(ch) + ch.text for ch in kept_chunks)
+    context = "\n\n".join(_cite(ch) + (text if text is not None else ch.text)
+                          for ch, text in kept_chunks)
     # links: dedup by (kind, ref_id), best relevance first; carry page for a page-level citation
     seen, links = set(), []
-    for c in sel.kept:
+    for c in kept:
         ch = by_id[id(c)]
         key = (ch.kind, ch.ref_id)
         if ch.ref_id and key not in seen:

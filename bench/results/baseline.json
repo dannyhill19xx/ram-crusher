@@ -1,0 +1,136 @@
+{
+  "timestamp": "20260729T104229Z",
+  "label": "gate-baseline",
+  "fingerprint": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "python": "3.10.11",
+    "cpu": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "cores_physical": 4,
+    "cores_logical": 8,
+    "ram_bytes": 16766226432,
+    "git_commit": "572adac",
+    "git_dirty": true,
+    "cpu_flags": {
+      "avx": true,
+      "avx2": true,
+      "avx512bitalg": true,
+      "avx512bw": true,
+      "avx512cd": true,
+      "avx512dq": true,
+      "avx512f": true,
+      "avx512ifma": true,
+      "avx512vbmi": true,
+      "avx512vbmi2": true,
+      "avx512vl": true,
+      "avx512vnni": true,
+      "avx512vpopcntdq": true,
+      "bmi2": true,
+      "f16c": true,
+      "fma": true,
+      "sse4_1": true,
+      "sse4_2": true
+    },
+    "simd": {
+      "AVX": true,
+      "AVX2": true,
+      "F16C": true,
+      "FMA": true,
+      "LLAMAFILE": true,
+      "OPENMP": true,
+      "REPACK": true
+    },
+    "packages": {
+      "llama_cpp": "0.3.22",
+      "numpy": "2.2.6",
+      "fastembed": "0.8.0",
+      "flashrank": "unknown",
+      "torch": "2.12.1+cpu",
+      "transformers": "5.13.0",
+      "snowballstemmer": "unknown"
+    }
+  },
+  "fingerprint_key": {
+    "cpu": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "cores_physical": 4,
+    "simd": {
+      "AVX": true,
+      "AVX2": true,
+      "F16C": true,
+      "FMA": true,
+      "LLAMAFILE": true,
+      "OPENMP": true,
+      "REPACK": true
+    }
+  },
+  "config": {
+    "repeats": 3,
+    "model": null,
+    "threads": null,
+    "ctx_tokens": 512,
+    "gen_tokens": 32,
+    "hybrid": false
+  },
+  "suites": {
+    "retrieval": {
+      "index_s": {
+        "best": 0.01471049999963725,
+        "median": 0.0184408000059193,
+        "worst": 0.0200671999991755,
+        "n": 3,
+        "samples": [
+          0.01471049999963725,
+          0.0184408000059193,
+          0.0200671999991755
+        ]
+      },
+      "retrieve_ms": {
+        "best": 0.7186499999079388,
+        "median": 0.8034599995880853,
+        "worst": 1.8766600005619694,
+        "n": 3,
+        "samples": [
+          0.8034599995880853,
+          0.7186499999079388,
+          1.8766600005619694
+        ]
+      },
+      "recall_at_3": {
+        "best": 0.9,
+        "median": 0.9,
+        "worst": 0.9,
+        "n": 3,
+        "samples": [
+          0.9,
+          0.9,
+          0.9
+        ]
+      },
+      "mrr": {
+        "best": 0.8,
+        "median": 0.8,
+        "worst": 0.8,
+        "n": 3,
+        "samples": [
+          0.8,
+          0.8,
+          0.8
+        ]
+      }
+    }
+  },
+  "errors": {},
+  "quiet_wait": {
+    "quiet": true,
+    "waited_s": 2.0,
+    "load_pct": 19.2
+  },
+  "load": {
+    "contaminated": true,
+    "external_cpu_pct_peak": 47.6,
+    "external_cpu_pct_mean": 47.6,
+    "samples": 1,
+    "quiet_pct": 25.0,
+    "ram_available_before": 5288206336,
+    "ram_available_after": 5285752832
+  }
+}

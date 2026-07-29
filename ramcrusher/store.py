@@ -13,7 +13,7 @@ from ramcrusher.retriever import BM25Retriever
 class Chunk:
     id: int
     text: str
-    tokens: int          # word-count proxy (real tokenizer applied at window/engine layer)
+    tokens: int          # WORD count (the chunking unit) -- NOT model tokens, see n_tokens
     source: str
     position: int
     kind: str = None       # entity kind for links: "event"|"post"|"community"|"comment"
@@ -21,6 +21,12 @@ class Chunk:
     domain_id: str = None  # Department.Id / Conversation.Id for domain[] filtering
     title: str = None      # human title for the link
     page: int = None       # source page number for page-level citations (P0; None if not paged)
+    # REAL model-tokenizer count, filled lazily by the serving path (service/rag.py) the
+    # first time this chunk is packed, then reused for the life of the index. None = not
+    # counted yet. Separate from `tokens` because the two units differ by a LOT on Russian:
+    # measured 3.22 model tokens per whitespace word on the club corpus with Qwen2.5, so a
+    # budget enforced in words admits ~3x the tokens it claims to (and costs ~3x the prefill).
+    n_tokens: int = None
 
 
 class ContextStore:
