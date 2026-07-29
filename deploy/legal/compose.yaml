@@ -1,0 +1,35 @@
+# Legal appliance — one-command on-prem deploy (Linux + Docker):
+#   cp deploy/legal/.env.example deploy/legal/.env   # edit values
+#   docker compose -f deploy/legal/compose.yaml --env-file deploy/legal/.env up -d --build
+#   open http://<server>:8000/   (upload a contract; search; per-document risk report)
+#
+# Fully local: model weights, index, SQLite store, uploaded/intake documents never leave the host.
+# mem_limit is a HARD swap=0 ceiling; keep it above weights + KV + headroom.
+services:
+  legal:
+    build:
+      context: ../..
+      dockerfile: deploy/legal/Dockerfile
+    image: legal-appliance:latest
+    restart: unless-stopped
+    ports:
+      - "${LEGAL_PORT:-8000}:8000"
+    environment:
+      LEGAL_MODEL: "${LEGAL_MODEL:-qwen2.5-7b}"
+      LEGAL_MODEL_PATH: "/models/${LEGAL_MODEL_FILE:-qwen2.5-7b-instruct-q4_k_m.gguf}"
+      LEGAL_N_CTX: "${LEGAL_N_CTX:-4096}"
+      RAG_THREADS: "${RAG_THREADS:-4}"
+      LEGAL_DB: "/data/legal.db"
+      LEGAL_UPLOAD_DIR: "/data/uploads"
+      LEGAL_INTAKE_DIR: "${LEGAL_INTAKE_DIR:-}"      # set to /intake to enable folder/share intake
+    volumes:
+      - "${MODELS_DIR:-./models}:/models:ro"         # GGUF weights (read-only)
+      - "${DATA_DIR:-./data}:/data"                  # SQLite + uploads (persistent)
+      - "${INTAKE_DIR:-./intake}:/intake:ro"         # optional watched folder / SMB-share mount
+    mem_limit: "${LEGAL_MEM_LIMIT:-14g}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 180s
+      retries: 3
