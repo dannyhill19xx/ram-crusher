@@ -77,9 +77,14 @@ def render_report(d: dict, *, show_summary: bool = True) -> str:
     .ok{{color:var(--green);font-weight:600;}} .sum{{font-size:13.5px;line-height:1.5;color:#33404f;}}
     .foot{{background:var(--mist);padding:16px 40px;font-size:12.5px;color:var(--slate);border-top:1px solid var(--line);}}
     .tag{{display:inline-block;background:#eaeef3;color:var(--slate);border-radius:4px;padding:2px 8px;font-size:11px;margin-left:8px;}}
+    .bar{{display:flex;justify-content:flex-end;gap:12px;padding:12px 34px;background:#fff;border-bottom:1px solid var(--line);}}
+    .bar a,.bar button{{font:inherit;font-size:13px;text-decoration:none;color:var(--navy);border:1px solid var(--line);background:#fff;border-radius:6px;padding:7px 14px;cursor:pointer;}}
+    .bar button{{background:var(--navy);color:#fff;border:0;}}
+    @media print{{.bar,.tag{{display:none;}} .page{{width:auto;}} body{{background:#fff;}}}}
     </style></head><body><div class="page">
       <div class="top"><div><div class="badge">Анализ договора · авто</div><h1>Отчёт по рискам и условиям</h1>
         <div class="doc">Документ: <b>{doc}</b> · страниц: {pages}</div></div><div class="badge">на вашем сервере</div></div>
+      <div class="bar"><a href="/">← Документы</a><button onclick="window.print()">Скачать PDF</button></div>
       <div class="grid">
         <div class="col left"><h2>Карточка договора</h2><table>{card_rows}</table></div>
         <div class="col">

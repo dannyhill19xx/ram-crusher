@@ -18,6 +18,8 @@ def _fake(system, context, question, max_tokens):
         yield "- Неустойка без предела (п. 1)"
     elif "ошибки и нестыковки" in question:
         yield "- Ссылка на п. 9.9 (проверить)"
+    elif "Составь проект" in question:
+        yield "ПРОТОКОЛ РАЗНОГЛАСИЙ\n1. Пункт 2.2 исключить. [требует уточнения]"
     else:
         yield ""
 
@@ -55,6 +57,19 @@ def test_search_returns_hits_with_citation(tmp_path):
     r = client.get("/legal/search", params={"q": "неустойка просрочка"})
     assert r.status_code == 200
     assert "dogovor.txt" in r.text and "стр. 1" in r.text   # hit + page citation
+
+
+def test_draft_form_and_generate(tmp_path):
+    client = _client(tmp_path)
+    assert "Составить документ" in client.get("/legal/draft").text          # form
+    r = client.post("/legal/draft", data={"template": "Протокол разногласий к договору",
+                                           "materials": "п.2.2 одностороннее изменение цены"})
+    assert r.status_code == 200
+    assert "ПРОТОКОЛ РАЗНОГЛАСИЙ" in r.text and "требует уточнения" in r.text
+
+
+def test_home_links_to_draft(tmp_path):
+    assert "/legal/draft" in _client(tmp_path).get("/").text
 
 
 def test_unknown_doc_is_404(tmp_path):

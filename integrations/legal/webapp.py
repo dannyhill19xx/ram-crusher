@@ -15,12 +15,14 @@ Endpoints:
 import html
 import os
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from service.rag import build_index, retrieve_and_pack
 from service.review import review_document
 from service.documents import ingest_document
+from service.draft import draft_from_template
+from integrations.legal.auth import Auth
 from integrations.legal.pipeline import analyze_document
 from integrations.legal.report import render_report
 from integrations.legal.store import LegalStore
@@ -71,9 +73,24 @@ def scan_folder(app: FastAPI, folder: str) -> int:
     return n
 
 
+def _login_page(error: bool = False) -> str:
+    err = '<div style="color:#b23b3b;margin:8px 0;">Неверный пароль</div>' if error else ""
+    return _page(f"""
+      <div class="card" style="max-width:420px;margin:60px auto;">
+        <h2>Вход</h2>{err}
+        <form action="/login" method="post">
+          <input type="password" name="password" placeholder="Пароль" autofocus required
+                 style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-bottom:12px;">
+          <button type="submit">Войти</button>
+        </form>
+      </div>""")
+
+
 def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
-                     embed_fns=None, budget_tokens: int = 500, preload=None) -> FastAPI:
+                     embed_fns=None, budget_tokens: int = 500, preload=None,
+                     password: str = None, secret: str = None) -> FastAPI:
     app = FastAPI(title="Legal appliance")
+    auth = Auth(password, secret)
     st = store or LegalStore(":memory:")
     idx = index if index is not None else build_index([], embed_fns=embed_fns)
     os.makedirs(upload_dir, exist_ok=True)
@@ -96,6 +113,34 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         st.log("analyze", f"{res.get('source')} -> doc {doc_id}")
         idx.ingest_docs(docs)                                  # add to the search index
         return doc_id
+
+    @app.middleware("http")
+    async def guard(request, call_next):
+        # session gate (only when a password is configured); /login, /logout, /health stay open
+        if auth.enabled and request.url.path not in ("/login", "/logout", "/health"):
+            if not auth.valid(request.cookies.get(Auth.COOKIE)):
+                return RedirectResponse("/login", status_code=303)
+        return await call_next(request)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_get():
+        return _login_page()
+
+    @app.post("/login")
+    def login_post(password: str = Form("")):
+        if not auth.enabled or auth.check_password(password):
+            resp = RedirectResponse("/", status_code=303)
+            resp.set_cookie(Auth.COOKIE, auth.issue(), httponly=True, samesite="lax", max_age=auth.ttl)
+            st.log("login", "ok")
+            return resp
+        st.log("login", "fail")
+        return HTMLResponse(_login_page(error=True), status_code=401)
+
+    @app.get("/logout")
+    def logout():
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(Auth.COOKIE)
+        return resp
 
     @app.get("/health")
     def health():
@@ -121,6 +166,7 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             <input type="text" name="q" placeholder="например: где условие о неустойке свыше 1%?">
             <button type="submit">Искать</button>
           </form>
+          <div class="muted" style="margin-top:8px;"><a href="/legal/draft">Составить документ →</a> (черновик по шаблону)</div>
         </div>
         <div class="card"><h2>Документы</h2>
           <table><tr><th>#</th><th>Документ</th><th>Стр.</th><th>Анализ</th><th></th></tr>{rows}</table>
@@ -142,6 +188,40 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         if res is None:
             return HTMLResponse(_page('<div class="card">Документ не найден. <a href="/">На главную</a></div>'), status_code=404)
         return HTMLResponse(render_report(res))
+
+    @app.get("/legal/draft", response_class=HTMLResponse)
+    def draft_form():
+        opts = "".join(f'<option value="{d["id"]}">{html.escape(d["source"])}</option>'
+                       for d in st.list_documents() if d["analyzed"])
+        body = f"""<div class="card"><h2>Составить документ</h2>
+          <form action="/legal/draft" method="post">
+            <div class="muted">Источник (необязательно): <select name="doc_id">
+              <option value="">— без привязки —</option>{opts}</select></div>
+            <p><b>Шаблон / что составить:</b><br>
+              <textarea name="template" rows="4" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:6px;"
+                placeholder="Напр.: Протокол разногласий к договору поставки: п.2.2 (одностороннее изменение цены) исключить; п.4.2 ограничить неустойку 5%."></textarea></p>
+            <p><b>Материалы (необязательно):</b><br>
+              <textarea name="materials" rows="4" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:6px;"
+                placeholder="Вставьте относящиеся к делу условия/факты, если не выбран документ."></textarea></p>
+            <button type="submit">Составить черновик</button>
+          </form>
+          <div class="muted" style="margin-top:8px;">Черновик готовит модель (на CPU это может занять минуты). Пробелы помечаются «[требует уточнения]». Итог проверяет юрист.</div>
+        </div><div class="card muted"><a href="/">← На главную</a></div>"""
+        return _page(body)
+
+    @app.post("/legal/draft", response_class=HTMLResponse)
+    def draft_do(template: str = Form(""), materials: str = Form(""), doc_id: str = Form("")):
+        context = materials or ""
+        if doc_id:
+            a = st.get_analysis(int(doc_id)) if doc_id.isdigit() else None
+            if a:
+                context = (str(a.get("summary") or "") + "\n" + context).strip()
+        text = draft_from_template(stream_fn, template, context) if template.strip() else "(укажите шаблон)"
+        st.log("draft", f"doc={doc_id} template_chars={len(template)}")
+        body = (f'<div class="card"><h2>Черновик документа</h2>'
+                f'<pre style="white-space:pre-wrap;font:inherit;font-size:14px;line-height:1.5;">{html.escape(text)}</pre></div>'
+                f'<div class="card muted"><a href="/legal/draft">← Составить ещё</a> · <a href="/">на главную</a></div>')
+        return _page(body)
 
     app.state.store = st
     app.state.index = idx
