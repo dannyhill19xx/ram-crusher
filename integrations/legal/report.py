@@ -28,8 +28,9 @@ def _dedup(seq):
     return out
 
 
-def render_report(d: dict, *, show_summary: bool = True) -> str:
-    """analyze_document result (+ optional 'review') -> HTML string."""
+def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -> str:
+    """analyze_document result (+ optional 'review') -> HTML string. `docx_url`, if given, adds a
+    'Скачать DOCX' button to the toolbar."""
     card = d.get("card") or {}
     risks = d.get("risks") or {}
     review = d.get("review") or {}
@@ -54,6 +55,7 @@ def render_report(d: dict, *, show_summary: bool = True) -> str:
 
     doc = html.escape(str(d.get("source", "—")))
     pages = d.get("pages", "—")
+    docx_btn = f'<a href="{html.escape(docx_url)}">Скачать DOCX</a>' if docx_url else ""
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>
     :root{{--navy:#14243f;--slate:#5c6b7f;--gold:#b0894f;--mist:#f5f7fa;--line:#e3e8ef;--red:#b23b3b;--green:#3f7d54;}}
     *{{box-sizing:border-box;margin:0;padding:0;}} body{{font-family:"Segoe UI",Arial,sans-serif;color:#1f2833;background:#eef1f5;}}
@@ -84,7 +86,7 @@ def render_report(d: dict, *, show_summary: bool = True) -> str:
     </style></head><body><div class="page">
       <div class="top"><div><div class="badge">Анализ договора · авто</div><h1>Отчёт по рискам и условиям</h1>
         <div class="doc">Документ: <b>{doc}</b> · страниц: {pages}</div></div><div class="badge">на вашем сервере</div></div>
-      <div class="bar"><a href="/">← Документы</a><button onclick="window.print()">Скачать PDF</button></div>
+      <div class="bar"><a href="/">← Документы</a>{docx_btn}<button onclick="window.print()">Скачать PDF</button></div>
       <div class="grid">
         <div class="col left"><h2>Карточка договора</h2><table>{card_rows}</table></div>
         <div class="col">

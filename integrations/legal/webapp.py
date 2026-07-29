@@ -16,13 +16,14 @@ import html
 import os
 
 from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from service.rag import build_index, retrieve_and_pack
 from service.review import review_document
 from service.documents import ingest_document
 from service.draft import draft_from_template
-from integrations.legal.auth import Auth
+from integrations.legal.auth import Auth, WRITE_ROLES
+from integrations.legal.docx_export import build_docx
 from integrations.legal.pipeline import analyze_document
 from integrations.legal.report import render_report
 from integrations.legal.store import LegalStore
@@ -74,13 +75,14 @@ def scan_folder(app: FastAPI, folder: str) -> int:
 
 
 def _login_page(error: bool = False) -> str:
-    err = '<div style="color:#b23b3b;margin:8px 0;">Неверный пароль</div>' if error else ""
+    err = '<div style="color:#b23b3b;margin:8px 0;">Неверные имя пользователя или пароль</div>' if error else ""
+    fld = "width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-bottom:12px;"
     return _page(f"""
       <div class="card" style="max-width:420px;margin:60px auto;">
         <h2>Вход</h2>{err}
         <form action="/login" method="post">
-          <input type="password" name="password" placeholder="Пароль" autofocus required
-                 style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-bottom:12px;">
+          <input type="text" name="username" placeholder="Имя пользователя" autofocus required style="{fld}">
+          <input type="password" name="password" placeholder="Пароль" required style="{fld}">
           <button type="submit">Войти</button>
         </form>
       </div>""")
@@ -88,9 +90,12 @@ def _login_page(error: bool = False) -> str:
 
 def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
                      embed_fns=None, budget_tokens: int = 500, preload=None,
-                     password: str = None, secret: str = None) -> FastAPI:
+                     users=None, password: str = None, secret: str = None) -> FastAPI:
     app = FastAPI(title="Legal appliance")
-    auth = Auth(password, secret)
+    # users: {username:(password,role)}; a bare password maps to one 'user' (role lawyer); else open.
+    _users = dict(users) if users else ({"user": (password, "lawyer")} if password else {})
+    auth = Auth(_users, secret)
+    _WRITE_PATHS = ("/legal/analyze", "/legal/draft")
     st = store or LegalStore(":memory:")
     idx = index if index is not None else build_index([], embed_fns=embed_fns)
     os.makedirs(upload_dir, exist_ok=True)
@@ -116,10 +121,15 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
 
     @app.middleware("http")
     async def guard(request, call_next):
-        # session gate (only when a password is configured); /login, /logout, /health stay open
+        # session gate (only when users are configured); /login, /logout, /health stay open.
         if auth.enabled and request.url.path not in ("/login", "/logout", "/health"):
-            if not auth.valid(request.cookies.get(Auth.COOKIE)):
+            cl = auth.claims(request.cookies.get(Auth.COOKIE))
+            if not cl:
                 return RedirectResponse("/login", status_code=303)
+            if request.url.path in _WRITE_PATHS and cl["role"] not in WRITE_ROLES:
+                return HTMLResponse(_page('<div class="card">Недостаточно прав: у роли «просмотр» нет '
+                                          'доступа к загрузке и составлению. <a href="/">Назад</a></div>'),
+                                    status_code=403)
         return await call_next(request)
 
     @app.get("/login", response_class=HTMLResponse)
@@ -127,13 +137,15 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         return _login_page()
 
     @app.post("/login")
-    def login_post(password: str = Form("")):
-        if not auth.enabled or auth.check_password(password):
+    def login_post(username: str = Form(""), password: str = Form("")):
+        role = auth.check(username, password) if auth.enabled else "lawyer"
+        if role:
             resp = RedirectResponse("/", status_code=303)
-            resp.set_cookie(Auth.COOKIE, auth.issue(), httponly=True, samesite="lax", max_age=auth.ttl)
-            st.log("login", "ok")
+            resp.set_cookie(Auth.COOKIE, auth.issue(username or "user", role),
+                            httponly=True, samesite="lax", max_age=auth.ttl)
+            st.log("login", f"{username} ok ({role})")
             return resp
-        st.log("login", "fail")
+        st.log("login", f"{username} fail")
         return HTMLResponse(_login_page(error=True), status_code=401)
 
     @app.get("/logout")
@@ -187,7 +199,17 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         res = st.get_analysis(doc_id)
         if res is None:
             return HTMLResponse(_page('<div class="card">Документ не найден. <a href="/">На главную</a></div>'), status_code=404)
-        return HTMLResponse(render_report(res))
+        return HTMLResponse(render_report(res, docx_url=f"/legal/doc/{doc_id}/docx"))
+
+    @app.get("/legal/doc/{doc_id}/docx")
+    def doc_docx(doc_id: int):
+        res = st.get_analysis(doc_id)
+        if res is None:
+            return HTMLResponse("not found", status_code=404)
+        data = build_docx(res)
+        st.log("export_docx", f"doc {doc_id}")
+        return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers={"Content-Disposition": f'attachment; filename="report-{doc_id}.docx"'})
 
     @app.get("/legal/draft", response_class=HTMLResponse)
     def draft_form():
