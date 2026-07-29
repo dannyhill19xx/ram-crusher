@@ -101,6 +101,23 @@ class RagConfig:
     hybrid: bool = os.getenv("RAG_HYBRID", "1") != "0"
     embed_model: str = os.getenv("RAG_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     dense_weight: float = float(os.getenv("RAG_DENSE_WEIGHT", "0.7"))  # RRF weight; BM25 stays 1.0
+    # Magnitude veto that restores hybrid retrieval's ability to say "nothing matched". RRF scores
+    # every chunk by RANK, so no chunk ever scores 0 and the abstain path is unreachable; with this
+    # floor, a query where BM25 found nothing AND dense top-1 similarity is below the floor returns
+    # an EMPTY context, so the model abstains instead of being grounded in noise.
+    #
+    # OFF by default because the trade is real and measured (2026-07-30):
+    #   synthetic hard eval (bench/ru_eval.py, 10 unanswerable queries):
+    #       abstain precision 0.000 -> 0.700 at NO cost to recall@3 (0.789) or MRR (0.673)
+    #   real club eval (8 docs, 10 answerable queries):
+    #       recall@3 1.000 -> 0.900, MRR 0.883 -> 0.783 — one query ("куда сходить на этой неделе",
+    #       BM25 0.000 / dense 0.354) is wrongly vetoed
+    # So it trades ~10% recall on answerable queries for a large drop in confabulation risk on
+    # unanswerable ones. Turn it ON where a wrong answer costs more than a missing one (the legal
+    # appliance: a confident wrong contract term is worse than "нет информации"); leave it OFF for
+    # a chatty assistant. 0.55 was the measured optimum; 0.60 starts costing real recall.
+    dense_abstain_floor: float = (lambda v: float(v) if v else None)(
+        os.getenv("RAG_DENSE_ABSTAIN_FLOOR", ""))
     # Generation backend: inproc (llama-cpp-python) | llama-server (native C++) | ollama (Go).
     # Same engine => same tok/s; server backends isolate the model in a separate process.
     llm_backend: str = os.getenv("RAG_LLM_BACKEND", "inproc")

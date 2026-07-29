@@ -214,11 +214,13 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, doc_provider=N
         docs = [d.model_dump() for d in req.documents]
         if tenant is not None:
             if tenant.store is None:
-                tenant.store = build_index([], embed_fns=embed_fns, dense_weight=tenant.dense_weight)
+                tenant.store = build_index([], embed_fns=embed_fns, dense_weight=tenant.dense_weight,
+                                             dense_abstain_floor=cfg.dense_abstain_floor)
             tenant.store.ingest_docs(docs)
             return {"status": "ok", "chunks": len(tenant.store)}
         if state["store"] is None:
-            state["store"] = build_index([], embed_fns=embed_fns, dense_weight=cfg.dense_weight)
+            state["store"] = build_index([], embed_fns=embed_fns, dense_weight=cfg.dense_weight,
+                                        dense_abstain_floor=cfg.dense_abstain_floor)
         state["store"].ingest_docs(docs)
         return {"status": "ok", "chunks": len(state["store"])}
 
@@ -233,7 +235,8 @@ def create_app(store=None, stream_fn=None, cfg: RagConfig = None, doc_provider=N
         tenant, _ = auth
         docs = doc_provider() if doc_provider is not None else []
         dense_weight = tenant.dense_weight if tenant is not None else cfg.dense_weight
-        new_store = build_index(docs, embed_fns=embed_fns, dense_weight=dense_weight)
+        new_store = build_index(docs, embed_fns=embed_fns, dense_weight=dense_weight,
+                                dense_abstain_floor=cfg.dense_abstain_floor)
         if tenant is not None:
             tenant.store = new_store
         else:

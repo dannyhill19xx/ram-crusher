@@ -87,7 +87,7 @@ def _chunk_cost(chunk, token_count_fn, tokens_per_word):
 
 
 def build_index(docs, chunk_tokens=256, overlap=32, embed_fns=None,
-                dense_weight=0.7, sparse_weight=1.0) -> ContextStore:
+                dense_weight=0.7, sparse_weight=1.0, dense_abstain_floor=None) -> ContextStore:
     """BM25 (Russian-stemmed) index by default. If `embed_fns=(doc_embed, query_embed)` is
     given, build a HYBRID retriever (BM25 + dense) fused with RRF (k0=60) — dense recovers
     paraphrase/synonym hits BM25 misses; BM25 keeps the edge on RU proper nouns/codes (hence
@@ -96,8 +96,14 @@ def build_index(docs, chunk_tokens=256, overlap=32, embed_fns=None,
     if embed_fns is not None:
         doc_embed, query_embed = embed_fns
         dense = EmbeddingRetriever(embed_fn=doc_embed, query_embed_fn=query_embed)
+        # dense_abstain_floor restores the ability to say "nothing matched", which plain RRF
+        # destroys: rank fusion gives every chunk a positive score, so the caller's score>0
+        # filter never fires. Measured (bench/ru_eval.py, 70 docs / 10 unanswerable queries):
+        # abstain precision 0.667 BM25-only -> 0.000 hybrid -> 0.700 with the floor, at no cost
+        # to answerable recall. None keeps the previous (never-abstain) behaviour.
+        min_scores = None if dense_abstain_floor is None else [1e-9, dense_abstain_floor]
         retriever = HybridRetriever([(bm25, sparse_weight), (dense, dense_weight)],
-                                    fusion="rrf", k0=60, adaptive=True)
+                                    fusion="rrf", k0=60, adaptive=True, min_scores=min_scores)
     else:
         retriever = bm25
     store = ContextStore(chunk_tokens=chunk_tokens, overlap=overlap, retriever=retriever)

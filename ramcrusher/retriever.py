@@ -148,11 +148,35 @@ class HybridRetriever(Retriever):
     dilute a strong one — measured in spike/dense_retrieval.py). fusion="score"
     keeps the legacy min-max weighted-sum."""
 
-    def __init__(self, parts, fusion="rrf", k0=60, adaptive=True):
+    def __init__(self, parts, fusion="rrf", k0=60, adaptive=True, min_scores=None):
+        """`min_scores`: optional sequence aligned with `parts` giving the minimum TOP score at
+        which that component counts as having found evidence (None = no floor for that part).
+
+        Why this exists (measured 2026-07-30, bench/ru_eval.py): RRF scores every chunk by RANK,
+        so the worst chunk in the corpus still receives w/(k0+n) > 0. That silently destroys the
+        caller's ability to abstain -- `service/rag.py` drops candidates with score <= 0, which
+        under RRF is never true. Measured on a 70-doc corpus with 10 unanswerable queries:
+        BM25-only abstained correctly on 0.667 of them, hybrid on **0.000**, because rank fusion
+        discards the magnitude that says "nothing actually matched".
+
+        The fix is not a threshold on the fused score (that would be meaningless -- RRF scores
+        carry no scale) but a magnitude VETO before fusion: rank decides ORDER, magnitude decides
+        EXISTENCE. When no component clears its floor, scores() returns zeros and the caller
+        abstains. Measured with floors (bm25 > 0, dense >= 0.55): 7/10 unanswerable queries
+        correctly abstained with 0/19 answerable queries lost.
+
+        A single absolute floor on the dense score alone does NOT work and was rejected by
+        measurement: answerable top-1 similarity spans 0.197-0.715 and unanswerable 0.189-0.558,
+        i.e. the distributions overlap completely. Only the CONJUNCTION of "no lexical evidence"
+        and "weak semantic evidence" separates them.
+        """
         self.parts = parts            # list of (retriever, weight)
         self.fusion = fusion
         self.k0 = k0
         self.adaptive = adaptive      # skip a component with no signal for THIS query
+        self.min_scores = list(min_scores) if min_scores is not None else None
+        if self.min_scores is not None and len(self.min_scores) != len(parts):
+            raise ValueError("min_scores must be aligned with parts")
         self._chunks = []
 
     def index(self, chunks):
@@ -167,11 +191,28 @@ class HybridRetriever(Retriever):
         # signal for this query (e.g. BM25 on a no-lexical-overlap query) -> skip it,
         # so blending never lets a noise component drown a retriever that DOES have signal.
         active = []
+        raw = []
         for r, w in self.parts:
             s = r.scores(query)
+            raw.append(s)
             spread = (max(s) - min(s)) if s else 0.0
             if not (self.adaptive and spread <= 1e-9):
                 active.append((s, w))
+
+        # Magnitude veto: if NO component cleared its evidence floor, this query has no answer in
+        # the corpus. Return zeros so the caller's `score <= 0` filter abstains, rather than
+        # handing back a rank-ordered list of the least-irrelevant chunks.
+        if self.min_scores is not None and n:
+            has_evidence = False
+            for s, floor in zip(raw, self.min_scores):
+                if floor is None:
+                    has_evidence = True            # this component is not gated -> cannot veto
+                    break
+                if s and max(s) >= floor:
+                    has_evidence = True
+                    break
+            if not has_evidence:
+                return [0.0] * n
         if not active and self.parts:                    # all flat -> use the first component raw
             active = [(self.parts[0][0].scores(query), 1.0)]
         for s, w in active:

@@ -25,11 +25,19 @@ CORPUS = {
         {"id": "E3", "title": "Мастер-класс по венчурным раундам", "description": "как готовить раунд",
          "community_id": "D2", "status": "published", "start_at": "2026-08-10 18:00"},
     ],
+    # is_published is REQUIRED as of the fail-closed public gate (integrations/atlanty/etl.py,
+    # merged 2026-07-29 in PR #3): the canonical gate is `is_published is True`, not
+    # `published_at IS NOT NULL`. Without the flag these two posts were silently dropped from the
+    # index, shrinking this eval's corpus from 8 docs to 6 and its BM25 recall@3 from 0.90 to 0.70
+    # — a stale fixture masquerading as a quality regression. Caught by `python -m bench run
+    # --suites retrieval` (VERDICT: FAILED), which is why that gate must run after every merge.
     "posts": [
         {"id": "P1", "title": "Итоги встречи маркетологов", "text": "обсудили планы и поблагодарили",
-         "community_id": "D1", "deleted_at": None, "published_at": "2026-07-20"},
+         "community_id": "D1", "deleted_at": None, "published_at": "2026-07-20",
+         "is_published": True},
         {"id": "P2", "title": "Как привлечь инвестора в стартап", "text": "советы по деньгам и фондам",
-         "community_id": "D2", "deleted_at": None, "published_at": "2026-07-22"},
+         "community_id": "D2", "deleted_at": None, "published_at": "2026-07-22",
+         "is_published": True},
     ],
     "comments": [],
 }
