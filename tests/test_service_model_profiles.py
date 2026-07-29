@@ -48,6 +48,35 @@ def test_mla_kv_is_far_cheaper_than_per_head_attention_would_be():
     assert kv_growing_bytes_per_token(mla) < per_head_equivalent / 3
 
 
+def test_mla_is_NOT_cheaper_per_token_than_the_gqa_baseline():
+    """Pins a correction made on 2026-07-30. The MoE was introduced with the claim that MLA
+    makes long context cheap; measured against the GQA-4 7B the per-token KV cost is within
+    1.5%. MLA saves against PER-HEAD attention (test above), and this model spends the saving
+    on a larger latent. Its long-context edge is the 262k trained window, not a smaller cache.
+    If a future profile really does have a cheaper cache, this test should be updated with the
+    new numbers -- not deleted, because the misconception is the thing being guarded against."""
+    mla = kv_growing_bytes_per_token(MODELS["gigachat3.1-10b-a1.8b"])
+    gqa = kv_growing_bytes_per_token(MODELS["qwen2.5-7b"])
+    assert abs(mla - gqa) / gqa < 0.015
+
+
+def test_moe_weights_do_not_fit_the_8gb_production_vm():
+    """Decision-relevant fact, pinned so it cannot change silently: 6.47 GB of weights against
+    auto_budget's 6.50 GB budget on an 8 GB box leaves NEGATIVE room for KV, so the guard
+    refuses context and n_ctx floors. The MoE needs >=12 GB. If this assertion ever fails,
+    either a smaller quant was adopted or auto_budget's headroom changed -- both of which
+    change the deployment recommendation in docs/optimization/2026-07-30-moe-corrections.md."""
+    from service.config import GB, auto_budget
+    m = MODELS["gigachat3.1-10b-a1.8b"]
+    small = auto_budget(total_ram_bytes=int(8 * GB), model_key="gigachat3.1-10b-a1.8b")
+    assert small["ram_budget_bytes"] - m.weight_bytes - int(0.5 * GB) < 0
+    assert small["n_ctx"] == 2048                      # the floor, i.e. "cannot size this box"
+
+    roomy = auto_budget(total_ram_bytes=int(12 * GB), model_key="gigachat3.1-10b-a1.8b")
+    room = roomy["ram_budget_bytes"] - m.weight_bytes - int(0.5 * GB)
+    assert room > 0 and kv_cache_bytes(m, roomy["n_ctx"]) <= room
+
+
 def test_moe_profile_declares_fewer_active_bytes_than_total():
     """The whole MoE lever: decode is bandwidth-bound and reads only the active experts."""
     m = MODELS["gigachat3.1-10b-a1.8b"]
