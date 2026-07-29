@@ -4,9 +4,14 @@
 
 .DESCRIPTION
   Invoked by the Windows scheduled task registered by scripts/schedule_daily_loop.ps1, or by
-  hand. Everything the agent is allowed to do is declared in .claude/settings.json -- this
-  script deliberately does NOT pass --dangerously-skip-permissions; an allowlist that can be
-  read and reviewed is the point.
+  hand. Everything the agent is allowed to do is declared in .claude/daily-loop-settings.json,
+  passed explicitly below -- this script deliberately does NOT pass
+  --dangerously-skip-permissions; an allowlist that can be read and reviewed is the point.
+
+  Those boundaries live in their OWN settings file rather than the project's .claude/settings.json
+  because they are rules for an agent running unsupervised (never push, never touch master), not
+  universal safety rules. Project-wide they also blocked a human operator who had explicitly asked
+  for a push.
 
   Output is teed to logs/daily-loop/<date>.log so a failed unattended run is diagnosable.
   The agent's own findings go to docs/optimization/daily/<date>.md, committed on a branch.
@@ -56,7 +61,10 @@ short report: what improved, by how much, measured how, and what you rejected an
 nothing improved today, say so plainly -- an honest negative result is a successful run.
 "@
 
-$claudeArgs = @("-p", $prompt)
+$settings = Join-Path $RepoRoot ".claude/daily-loop-settings.json"
+if (-not (Test-Path $settings)) { throw "loop settings not found: $settings" }
+
+$claudeArgs = @("-p", $prompt, "--settings", $settings)
 if ($Model) { $claudeArgs += @("--model", $Model) }
 
 "=== daily optimization loop: $(Get-Date -Format 'u') ===" | Tee-Object -FilePath $logFile

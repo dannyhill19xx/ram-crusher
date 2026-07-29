@@ -1,10 +1,14 @@
 {
   "$comment": [
-    "Permissions for the autonomous daily optimization loop (docs/DAILY-OPTIMIZATION-LOOP.md).",
-    "Scoped on purpose: the loop needs to measure, test and commit on a branch without a human",
-    "in the seat, but an allowlist is the right way to grant that -- not --dangerously-skip-permissions.",
-    "Destructive and outward-facing actions stay OUT: no push, no force, no rm -rf, no installs,",
-    "no writes to master. Add to this list deliberately; every entry is standing authority."
+    "Project-wide permissions: convenience allowlist for the commands this repo's own workflows",
+    "run constantly (benchmarks, tests, read-only git/gh), plus the few denies that are genuinely",
+    "universal (secrets, recursive delete).",
+    "",
+    "Deliberately absent: git push / merge / master, and software installs. Those are boundaries",
+    "for the UNATTENDED daily loop and live in .claude/daily-loop-settings.json, which",
+    "scripts/daily_optimization_loop.ps1 passes via `claude --settings`. Putting them here also",
+    "blocked a human operator who had explicitly asked for a push -- the loop should be",
+    "constrained, the person should not."
   ],
   "permissions": {
     "allow": [
@@ -17,38 +21,20 @@
       "Bash(git diff:*)",
       "Bash(git log:*)",
       "Bash(git branch:*)",
-      "Bash(git checkout -b:*)",
-      "Bash(git add:*)",
-      "Bash(git commit:*)",
-      "Bash(git stash:*)",
       "Bash(git rev-parse:*)",
       "Bash(gh release list:*)",
       "Bash(gh release view:*)",
       "Bash(gh pr list:*)",
-      "Bash(pip install:*)",
       "Bash(ls:*)",
       "Bash(wc:*)",
       "Bash(find:*)",
       "Bash(df:*)",
-      "WebFetch",
-      "WebSearch",
       "Read",
       "Grep",
-      "Glob",
-      "Edit",
-      "Write",
-      "TodoWrite"
+      "Glob"
     ],
     "deny": [
-      "Bash(git push:*)",
-      "Bash(git reset --hard:*)",
-      "Bash(git clean:*)",
-      "Bash(git checkout master:*)",
-      "Bash(git switch master:*)",
       "Bash(rm -rf:*)",
-      "Bash(winget:*)",
-      "Bash(npm install -g:*)",
-      "Bash(curl:*)",
       "Read(./.env)",
       "Read(./**/.env)",
       "Read(./**/*secret*)"

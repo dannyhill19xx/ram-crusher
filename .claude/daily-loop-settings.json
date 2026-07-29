@@ -1,0 +1,62 @@
+{
+  "$comment": [
+    "Permissions for the UNATTENDED daily optimization loop only, passed explicitly by",
+    "scripts/daily_optimization_loop.ps1 via `claude --settings`.",
+    "",
+    "Why this is a separate file: these denies are WORKFLOW BOUNDARIES for an agent running with",
+    "nobody in the seat (never push, never touch master, never install software) -- not universal",
+    "safety rules. Keeping them in the project-wide .claude/settings.json also blocked a human",
+    "operator who had explicitly asked for a push, which is the wrong trade: the loop should be",
+    "constrained, the person should not.",
+    "",
+    "Add to `allow` deliberately; every entry is standing authority for an unsupervised run."
+  ],
+  "permissions": {
+    "allow": [
+      "Bash(python -m bench:*)",
+      "Bash(python -m pytest:*)",
+      "Bash(python -m calc:*)",
+      "Bash(python -m spike:*)",
+      "Bash(python -c:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git branch:*)",
+      "Bash(git checkout -b:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git stash:*)",
+      "Bash(git rev-parse:*)",
+      "Bash(gh release list:*)",
+      "Bash(gh release view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(pip install:*)",
+      "Bash(ls:*)",
+      "Bash(wc:*)",
+      "Bash(find:*)",
+      "Bash(df:*)",
+      "WebFetch",
+      "WebSearch",
+      "Read",
+      "Grep",
+      "Glob",
+      "Edit",
+      "Write",
+      "TodoWrite"
+    ],
+    "deny": [
+      "Bash(git push:*)",
+      "Bash(git merge:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean:*)",
+      "Bash(git checkout master:*)",
+      "Bash(git switch master:*)",
+      "Bash(rm -rf:*)",
+      "Bash(winget:*)",
+      "Bash(npm install -g:*)",
+      "Read(./.env)",
+      "Read(./**/.env)",
+      "Read(./**/*secret*)"
+    ]
+  }
+}
