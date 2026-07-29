@@ -66,6 +66,22 @@ def test_health(tmp_path):
     assert _client(tmp_path).get("/health").json()["status"] == "ok"
 
 
+def test_preload_seeds_document_report_and_search(tmp_path):
+    result = {"source": "seed.pdf", "pages": 2,
+              "card": {"тип_договора": "поставка"},
+              "risks": {"flags": ["риск"], "missing_protections": ["форс-мажор"]},
+              "review": {"broken_references": [], "issues": []}, "summary": "выжимка"}
+    docs = [{"kind": "doc", "ref_id": "seed.pdf#p1", "domain_id": "", "title": "seed.pdf",
+             "text": "договор поставки с неустойкой", "page": 1}]
+    app = create_legal_app(_fake, store=LegalStore(str(tmp_path / "l.db")),
+                           upload_dir=str(tmp_path / "up"),
+                           preload=[{"source": "seed.pdf", "pages": 2, "result": result, "docs": docs}])
+    client = TestClient(app)
+    assert "seed.pdf" in client.get("/").text                       # listed, no model call
+    assert "Отчёт по рискам" in client.get("/legal/doc/1").text      # seeded report
+    assert "seed.pdf" in client.get("/legal/search", params={"q": "неустойка"}).text  # indexed
+
+
 def test_folder_intake_scans_new_only(tmp_path):
     folder = tmp_path / "intake"; folder.mkdir()
     (folder / "a.txt").write_text(_CONTRACT, encoding="utf-8")

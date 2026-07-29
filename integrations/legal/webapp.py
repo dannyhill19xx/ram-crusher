@@ -72,11 +72,19 @@ def scan_folder(app: FastAPI, folder: str) -> int:
 
 
 def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
-                     embed_fns=None, budget_tokens: int = 500) -> FastAPI:
+                     embed_fns=None, budget_tokens: int = 500, preload=None) -> FastAPI:
     app = FastAPI(title="Legal appliance")
     st = store or LegalStore(":memory:")
     idx = index if index is not None else build_index([], embed_fns=embed_fns)
     os.makedirs(upload_dir, exist_ok=True)
+
+    # Preload ready-made analyses (for a seeded demo / restore): each item is
+    # {source, pages, result, docs?} — stored + (docs) added to the search index. No model needed.
+    for item in (preload or []):
+        did = st.add_document(item["source"], item.get("pages", 0))
+        st.save_analysis(did, item["result"])
+        if item.get("docs"):
+            idx.ingest_docs(item["docs"])
 
     def analyze_and_store(path: str):
         docs = ingest_document(path)
