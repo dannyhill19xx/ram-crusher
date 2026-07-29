@@ -36,17 +36,23 @@ def _words(text):
 _CYR = re.compile(r"[а-яё]")
 
 
-def make_stemmer():
-    """RU+EN snowball stemmer callable (word -> stem). Essential for Russian recall:
-    BM25 is exact-match, so without stemming inflected forms ('инвестиции' vs
-    'инвестициям') never match. Cyrillic tokens use the Russian stemmer, others English.
-    Opt-in (BM25Retriever(stemmer=make_stemmer())) so English behaviour is unchanged."""
+def make_stemmer(latin_lang="english"):
+    """Script-adaptive snowball stemmer callable (word -> stem). Essential for BM25 recall:
+    BM25 is exact-match, so without stemming inflected forms ('инвестиции' vs 'инвестициям')
+    never match. Cyrillic words use the Russian stemmer; Latin-script words use `latin_lang`
+    (english by default; set german/french/spanish/... for a non-English corpus). This is the
+    stemming half of a language PROFILE — the other half, the embedder, is already multilingual,
+    so the stack is language-general, not RU-locked. Backward compatible: default is RU+EN.
+    Opt-in (BM25Retriever(stemmer=make_stemmer())) so unstemmed behaviour is unchanged."""
     import snowballstemmer
     ru = snowballstemmer.stemmer("russian")
-    en = snowballstemmer.stemmer("english")
+    try:
+        latin = snowballstemmer.stemmer(latin_lang)
+    except Exception:
+        latin = snowballstemmer.stemmer("english")      # unknown language -> safe English fallback
 
     def stem(word):
-        return ru.stemWord(word) if _CYR.search(word) else en.stemWord(word)
+        return ru.stemWord(word) if _CYR.search(word) else latin.stemWord(word)
     return stem
 
 

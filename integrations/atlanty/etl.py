@@ -45,7 +45,8 @@ def _doc(kind, ref_id, title, parts, domain_id, community=None):
 
 def build_docs(rows, context_fn=None):
     """rows: {departments, events, posts, comments: [dict,...]} -> [doc,...].
-    Applies the public-only gates: events Status==Published, posts/comments deleted_at is None.
+    Applies the public-only gates: events Status==Published (excludes Draft/Cancelled/Completed),
+    posts IsPublished==true (the app's canonical public gate), posts/comments deleted_at is None.
 
     The always-on template anchor (kind + КВК name + date) is our sovereign 'Contextual Retrieval'.
     `context_fn(doc) -> str` is an optional LLM-based extra: it prepends a situating sentence to each
@@ -73,6 +74,13 @@ def build_docs(rows, context_fn=None):
     for p in rows.get("posts", []):
         if p.get("deleted_at") is not None:
             continue
+        # Canonical public gate (verified 2026-07-12 against real schema): the app defines a public
+        # post as IsPublished==true EVERYWHERE (UnifiedFeedRepository, SearchRepository, PostRepository
+        # ×10) — NOT published_at IS NOT NULL. Post.IsPublished is bool? and the app orders by
+        # `PublishedAt ?? CreatedAt`, so a published post can have published_at=null (we'd MISS it) and
+        # an unpublished one can retain a stale published_at (we'd LEAK it → privacy breach). Fail-closed.
+        if p.get("is_published") is not True:
+            continue
         doc = _doc("post", p["id"], p.get("title") or "Пост",
                    [p.get("title"), p.get("text") or p.get("markdown")], p.get("community_id"),
                    community=dept_names.get(str(p.get("community_id"))))
@@ -97,20 +105,24 @@ def build_docs(rows, context_fn=None):
     return docs
 
 
-# SQL for the public tables — verified against the mp-core-api EF configs (2026-07-11):
+# SQL for the public tables — verified against the REAL EF-generated schema (2026-07-12, all four
+# queries executed cleanly against a fresh `dotnet ef database update` DB):
 #   table `post` is SINGULAR (PostConfiguration.ToTable("post")); `departments`/`events`/
 #   `comments` are plural. Event.Status is stored LOWERCASE ('published') via
-#   HasConversion(v => v.ToString().ToLowerInvariant()). The dict KEY "posts" is the internal
-#   build_docs shape and is unrelated to the DB table name.
+#   HasConversion(v => v.ToString().ToLowerInvariant()); `status = 'published'` matches the canonical
+#   EventRepository gate (excludes Draft/Cancelled/Completed). A public post is `is_published = true`
+#   (bool column) — the gate used by the feed, search, and every PostRepository query; NOT
+#   `published_at IS NOT NULL` (which both misses and leaks posts). A comment inherits its parent
+#   post's visibility, so the JOIN also requires p.is_published = true.
 PUBLIC_QUERIES = {
     "departments": "SELECT id, name, subtitle, description, constitution FROM departments",
     "events": ("SELECT id, title, short_description, description, target_audience, "
                "speaker_name, community_id, status, start_at FROM events WHERE status = 'published'"),
-    "posts": ("SELECT id, title, text, markdown, community_id, deleted_at, published_at "
-              "FROM post WHERE deleted_at IS NULL AND published_at IS NOT NULL"),
+    "posts": ("SELECT id, title, text, markdown, community_id, deleted_at, is_published "
+              "FROM post WHERE deleted_at IS NULL AND is_published = true"),
     "comments": ("SELECT c.id, c.body, c.post_id, p.community_id, c.deleted_at "
                  "FROM comments c JOIN post p ON p.id = c.post_id "
-                 "WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL"),
+                 "WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_published = true"),
 }
 
 

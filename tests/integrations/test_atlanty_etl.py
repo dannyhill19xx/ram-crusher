@@ -41,8 +41,11 @@ def test_etl_queries_use_real_mp_core_api_table_names_and_status():
     # (singular, EF ToTable("post")) and stores Event.Status LOWERCASE ('published').
     posts = PUBLIC_QUERIES["posts"].lower()
     assert " from post " in f" {posts} " and "from posts" not in posts       # singular table
+    assert "is_published = true" in posts                                    # app's canonical public gate
+    assert "published_at is not null" not in posts                           # NOT the (buggy) timestamp gate
     comments = PUBLIC_QUERIES["comments"].lower()
     assert "join post " in comments and "join posts" not in comments          # singular in JOIN
+    assert "p.is_published = true" in comments                                # comment inherits post's gate
     assert "'published'" in PUBLIC_QUERIES["events"]                           # lowercase enum value
     assert "'Published'" not in PUBLIC_QUERIES["events"]
     assert "from departments" in PUBLIC_QUERIES["departments"].lower()
@@ -61,9 +64,11 @@ def _rows():
              "community_id": "D1", "status": "Draft"}],          # unpublished -> excluded
         "posts": [
             {"id": "P1", "title": "Итоги встречи", "text": "Было здорово", "markdown": "",
-             "community_id": "D1", "deleted_at": None, "published_at": "2026-07-01"},
+             "community_id": "D1", "deleted_at": None, "is_published": True},
             {"id": "P2", "title": "Удалённый", "text": "спам",
-             "community_id": "D1", "deleted_at": "2026-06-01"}],  # soft-deleted -> excluded
+             "community_id": "D1", "deleted_at": "2026-06-01", "is_published": True},  # soft-deleted -> excluded
+            {"id": "P3", "title": "Черновик поста", "text": "ещё не опубликован",
+             "community_id": "D1", "deleted_at": None, "is_published": False}],  # unpublished -> excluded (privacy)
         "comments": [
             {"id": "C1", "body": "Спасибо за организацию!", "post_id": "P1",
              "community_id": "D1", "deleted_at": None}],
@@ -77,9 +82,10 @@ def test_etl_emits_only_public_content_with_metadata():
     assert ("event", "E1") in ids
     assert ("post", "P1") in ids
     assert ("comment", "C1") in ids
-    # excluded: unpublished event, deleted post
+    # excluded: unpublished event, deleted post, unpublished-but-not-deleted post
     assert ("event", "E2") not in ids
     assert ("post", "P2") not in ids
+    assert ("post", "P3") not in ids           # is_published=False must never be indexed (privacy)
     # every kind is in the allow-list; every doc carries domain_id + non-empty text + title
     for d in docs:
         assert d["kind"] in PUBLIC_KINDS
