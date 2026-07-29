@@ -148,17 +148,23 @@ scouting for something new.
 2. **`threads=8` (SMT) instead of `4`.** Measured +11–16 % prefill and +8–13 % decode. The
    "physical cores only" rule of thumb is wrong on this box. Re-sweep on the 4-vCPU VM before
    changing the default there — a vCPU is not a core.
-3. **MoE for CPU decode.** The strongest 2026 lever and unexploited here: decode is
-   bandwidth-bound, so a model with ~3 B active parameters decodes like a 3 B while reasoning
-   like a much larger model. Third-party measurements on a comparable box: qwen3-30b-a3b at
-   **19.7 tok/s in 10.4 GB** (HotPin, 2026-07-25) vs our dense 7 B at 6.75. Needs: a MoE GGUF
-   download + a RU quality check on the golden set. Candidates: GigaChat 3.1 Lightning
-   (10B-A1.8B, MIT, RU-native), Qwen3-30B-A3B.
+3. ~~**MoE for CPU decode.**~~ **DONE 2026-07-29** — GigaChat3.1-10B-A1.8B (MIT) measured +93 %
+   prefill / +105 % decode over the dense 7 B, plus 35 % fewer tokens per Russian word
+   ([2026-07-29-moe-gigachat.md](optimization/2026-07-29-moe-gigachat.md)). Profile added; the
+   default is **not** flipped yet. Remaining work, in order: (a) widen the RU golden set to ≥30
+   questions incl. abstain / multi-fact / long legal documents, (b) end-to-end TTFT A/B on a real
+   corpus to confirm the derived ≈3×, (c) re-measure on the Zen4 4-vCPU VM where 6.02 GiB of
+   weights against `RAG_RAM_BUDGET_GB=8` leaves much less headroom than the 7 B's 4.36 GiB,
+   (d) customer sign-off on the terser answer style. Qwen3-30B-A3B stays out of scope: ~18 GB
+   Q4 does not fit this box's RAM.
 4. **HotPin expert pinning** (`github.com/LozzKappa/hotpin-llm`, 4 diffs on llama.cpp): `mlock`
    the hot experts, cold ones stay on NVMe; +45 % tok/s when the model exceeds RAM, bit-identical
    output. This is *this project's own thesis* (never swap, move fewer bytes) applied to the
-   weights tier instead of the KV tier — they compose. Blocked on: a C++ toolchain (none on the
-   box since zig was removed) + a MoE model.
+   weights tier instead of the KV tier — they compose. The MoE model it needs now exists locally
+   (item 3); still blocked on a C++ toolchain (none on the box since zig was removed). Note the
+   boundary condition: HotPin only helps when the model **exceeds** available RAM, and GigaChat's
+   6.02 GiB does not on a 16.8 GB box — so this becomes relevant for the 4-vCPU/8 GB VM, or for a
+   larger MoE, not for the dev box.
 5. **Binary/asymmetric embedding quantization for retrieval.** int8 queries × 1-bit documents:
    32× smaller document vectors, NDCG@10 −0.6 % , ~3.8× faster scoring
    (mixedbread, 2026-06-29). Directly applicable to `EmbeddingRetriever`; helps index RAM on the
