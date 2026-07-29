@@ -23,6 +23,16 @@ curl localhost:8000/health
 ```
 Open `http://<server>:8000/` — upload a contract, get the risk report, search documents.
 
+## Presentable demo (instant, no wait)
+To *show* the app (before real creds/documents), launch the seeded demo — it boots instantly
+(model loaded lazily only on a live upload) and opens with the real analysis of a sample contract
+(risk report + working search):
+```bash
+python -m uvicorn integrations.legal.demo_entry:app --host 0.0.0.0 --port 8000
+# open http://localhost:8000/  — a sample contract is already analyzed; try the search box
+```
+A live upload will lazily load the model (minutes on CPU); the seeded document is instant.
+
 ## Document intake (v1)
 - **Upload** via the web UI (PDF / DOCX / TXT).
 - **Watched folder / SMB share**: set `LEGAL_INTAKE_DIR=/intake` and mount the share to `INTAKE_DIR`;
