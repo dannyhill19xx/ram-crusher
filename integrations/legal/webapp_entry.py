@@ -39,7 +39,9 @@ _index = build_index([], embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
 
 app = create_legal_app(_stream, store=_store, index=_index,
                        upload_dir=os.getenv("LEGAL_UPLOAD_DIR", "/data/uploads"),
-                       embed_fns=_embed_fns)
+                       embed_fns=_embed_fns,
+                       password=os.getenv("LEGAL_PASSWORD"),   # set to require login (unset = open)
+                       secret=os.getenv("LEGAL_SECRET"))
 
 # warm the model so the first real request isn't cold
 for _ in _stream("Разогрев модели.", "", "Разогрев.", 4):

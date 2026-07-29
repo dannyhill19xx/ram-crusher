@@ -22,6 +22,8 @@ services:
       LEGAL_DB: "/data/legal.db"
       LEGAL_UPLOAD_DIR: "/data/uploads"
       LEGAL_INTAKE_DIR: "${LEGAL_INTAKE_DIR:-}"      # set to /intake to enable folder/share intake
+      LEGAL_PASSWORD: "${LEGAL_PASSWORD:-}"          # set to require login on the web UI
+      LEGAL_SECRET: "${LEGAL_SECRET:-}"              # cookie-signing secret (set in prod)
     volumes:
       - "${MODELS_DIR:-./models}:/models:ro"         # GGUF weights (read-only)
       - "${DATA_DIR:-./data}:/data"                  # SQLite + uploads (persistent)

@@ -21,6 +21,7 @@ def test_report_contains_all_sections_and_dedups():
     assert "не указано" in h                                  # null обеспечение rendered
     assert "неустойка:" in h                                  # nested dict field rendered
     assert "Выжимка по документу" in h                        # summary block present
+    assert "window.print()" in h                              # download-PDF / print affordance
 
 
 def test_report_hides_summary_when_requested_or_empty():
