@@ -1,5 +1,15 @@
 # 2026-07-29 — MoE on CPU: GigaChat3.1-10B-A1.8B vs the dense tiers
 
+> **CORRECTED 2026-07-30** — three claims below were wrong or incomplete; see
+> [2026-07-30-moe-corrections.md](2026-07-30-moe-corrections.md) for the measurements.
+> 1. The speed comparison mixed cache states (cold MoE vs warm 7B). Warm-vs-warm the MoE
+>    advantage is **larger**: +105 % prefill / +161 % decode, not +93 %/+105 %.
+> 2. "MLA (small KV, so long context is cheap)" is **wrong for this model**: 56.6 MB per 1k
+>    tokens vs the 7B's 57.3 MB — a 1.4 % difference. Its long-context edge is the 262 k
+>    trained window, not a cheaper cache.
+> 3. **It does not fit the 8 GB production VM** (6.47 GB of weights against a 6.50 GB budget
+>    leaves −0.47 GB for KV). Needs ≥12 GB. This gates the whole recommendation.
+
 The largest untapped lever identified in the July-2026 tech sweep, taken. Same box as
 [the AVX-512 write-up](2026-07-29-avx512-and-budget.md): i7-1165G7 (4c/8t, AVX512F/VNNI),
 16.8 GB, GPU-less. All generation numbers via `llama-bench` from the official

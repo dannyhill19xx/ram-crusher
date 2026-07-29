@@ -179,6 +179,24 @@ scouting for something new.
 8. **OpenVINO backend** (`llama-b*-bin-win-openvino-*.zip`): would let the Iris Xe iGPU on this
    box carry prefill. Preview quality, no published numbers — an experiment, not a plan.
 
+9. **Give `bench` a native `llama-bench` backend.** Found on 2026-07-30: the harness drives
+   `llama-cpp-python`, which is AVX2-only and has no `--load-mode`, so the CPU flags that matter
+   most are unreachable from `bench sweep` and had to be measured by hand. Until this exists, the
+   harness systematically cannot measure the engine's best configuration.
+10. **Clean re-run of the `--load-mode` sweep** (`none|mmap|mlock|mmap+mlock|dio`, new in
+   llama.cpp #20834/#26135). Preliminary ordering suggests `none` > `mmap` > `dio` ≈ `mlock` >
+   `mmap+mlock`, but the run was taken at 4.29 GB available / 25.6 % external load and must not be
+   adopted. Needs: idle box, per-mode warm-up, and a **commit-charge** measurement — `none` trades
+   file-backed pages for anonymous RAM, which is the wrong direction on an 8 GB VM.
+11. **Adopt WASTE's working-set rule in the tiering code.** Measured by that project: an expert
+   cache smaller than one token's working set has a hit rate of **zero**, so budgets should be whole
+   multiples of the working set. `ramcrusher/kv_offload.py` and `gc_collector.py` accept
+   *fractional* budgets, and the 2026-07-07 RSS spike was already traced to a fractional budget.
+   Test whether a sub-working-set budget in our own code is likewise useless rather than merely small.
+12. **Price the 12 GB VM upgrade to the customer.** The MoE needs ≥12 GB (it does not fit 8 GB at
+   all); +4 GB is roughly +$9/month at the sourced Yandex Cloud rate, against roughly halving
+   latency. This is a commercial decision, not an engineering one — surface it, don't decide it.
+
 ## Deferred, with the blocker named
 
 - **AVX-512 `llama-cpp-python` wheel** — needs a C++ toolchain. The `llama-server` backend
