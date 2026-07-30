@@ -112,6 +112,8 @@ def cmd_run(args):
     for cpuid_flag, llama_flag in fingerprint.unused_capabilities(record["fingerprint"]):
         print(f"[bench] !! CPU has {cpuid_flag} but the build reports {llama_flag}=0 "
               f"-- lossless headroom, rebuild natively", file=sys.stderr)
+    for warning in fingerprint.storage_warnings(record["fingerprint"]):
+        print(f"[bench] note: {warning}", file=sys.stderr)
 
     if args.pin:
         print(f"[bench] pinned baseline -> {store.pin_baseline(record)}")
