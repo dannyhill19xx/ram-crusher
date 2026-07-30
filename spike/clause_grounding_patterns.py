@@ -75,7 +75,30 @@ def focus(store, query, count, strip_selector=False):
 _CLAUSE_SPLIT = re.compile(r"(?=(?:^|\s)\d{1,3}\.\s)")
 
 
-def clause_split_docs(docs, max_words=64):
+_MONEY = re.compile(r"\b\d{4,}\s*(?:руб|рубл)", re.IGNORECASE)
+
+
+def doc_anchor(doc, max_words=18):
+    """A deterministic situating prefix for every chunk of `doc` — no model call.
+
+    Why: clause-level splitting measurably destroyed grounding (0.406 -> 0.188) because the
+    answering clause's chunk no longer contains the DOCUMENT SELECTOR the query uses ("договор на
+    100000 рублей"). The anchor puts identity back into every chunk, which is what Contextual
+    Retrieval does; the LLM-generated version is expensive on CPU, and for structured documents the
+    identity is already in the text.
+
+    Heuristic, in production-implementable order: the title, plus the first sentence that carries a
+    currency amount (a contract's natural identifier), else the opening sentence. Truncated so the
+    anchor never dominates the clause it is annotating.
+    """
+    title = (doc.get("title") or "").strip()
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", doc["text"]) if s.strip()]
+    ident = next((s for s in sentences if _MONEY.search(s)), sentences[0] if sentences else "")
+    ident = " ".join(ident.split()[:max_words])
+    return f"{title}. {ident}".strip()
+
+
+def clause_split_docs(docs, max_words=64, anchor=False):
     """Split each document on its NUMBERED CLAUSE boundaries instead of a fixed word window.
 
     The measured reason (see module docstring + the flat/focus table): inside a near-uniform
@@ -100,8 +123,10 @@ def clause_split_docs(docs, max_words=64):
                 buf = f"{buf} {p}".strip()
         if buf:
             merged.append(buf)
+        lead = doc_anchor(d) if anchor else None
         for j, text in enumerate(merged):
-            out.append({**d, "text": text, "ref_id": d["ref_id"],
+            body = f"{lead} {text}" if lead else text
+            out.append({**d, "text": body, "ref_id": d["ref_id"],
                         "title": f"{d.get('title','')} (п. {j + 1})"})
     return out
 
@@ -167,6 +192,18 @@ def main():
     evaluate(cstore, BUDGET, "clause-aware split, budget 448")
     evaluate(cstore, BUDGET, "clause-aware + focus, budget 448",
              fn=lambda s, q: focus(s, q, count))
+
+    # (c) clause-aware splitting WITH a deterministic document anchor on every chunk -- the
+    # combination the two refutations point at: clause granularity for precision, anchor for
+    # document identification.
+    adocs = clause_split_docs(docs, max_words=64, anchor=True)
+    astore = build_index(adocs, chunk_tokens=256, overlap=0, embed_fns=embed)
+    print(f"   (anchored split: {len(astore.chunks)} chunks, "
+          f"anchor = {doc_anchor(docs[0])[:60]!r}...)")
+    evaluate(astore, BUDGET, "clause+anchor, budget 448")
+    evaluate(astore, BUDGET, "clause+anchor+focus, budget 448",
+             fn=lambda s, q: focus(s, q, count))
+    evaluate(astore, 224, "clause+anchor, budget 224 (half)")
     print("-" * 76)
 
 

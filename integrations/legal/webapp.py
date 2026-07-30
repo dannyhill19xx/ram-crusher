@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from service.rag import build_index, retrieve_and_pack
 from service.review import review_document
-from service.documents import ingest_document
+from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
 from integrations.legal.docx_export import build_docx
@@ -109,14 +109,26 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             idx.ingest_docs(item["docs"])
 
     def analyze_and_store(path: str):
-        docs = ingest_document(path)
+        # Parse once, then derive TWO views of the same document, because analysis and search want
+        # opposite things:
+        #  - `docs`       verbatim page chunks -> field extraction, and `full` for the review pass.
+        #    These must stay literal: the structure-aware view prepends an identity anchor to every
+        #    part, so joining it would repeat the contract number once per part in the text a lawyer
+        #    is shown.
+        #  - `index_docs` clause-split + anchored -> the search index only. Measured on multi-clause
+        #    RU contracts: the answering clause reaches the prompt 0.375 -> 0.812 of the time at the
+        #    same token cost (service/structure.py). No-op for unstructured or short documents.
+        pages = extract(path)
+        source = os.path.basename(path)
+        docs = pages_to_docs(pages, source=source)
+        index_docs = pages_to_docs(pages, source=source, structure_aware=True)
         res = analyze_document(docs, stream_fn)
         full = "\n".join(d.get("text", "") for d in docs)
         res["review"] = review_document(stream_fn, full)
-        doc_id = st.add_document(res.get("source") or os.path.basename(path), res.get("pages", 0))
+        doc_id = st.add_document(res.get("source") or source, res.get("pages", 0))
         st.save_analysis(doc_id, res)
         st.log("analyze", f"{res.get('source')} -> doc {doc_id}")
-        idx.ingest_docs(docs)                                  # add to the search index
+        idx.ingest_docs(index_docs)                            # add to the search index
         return doc_id
 
     @app.middleware("http")
