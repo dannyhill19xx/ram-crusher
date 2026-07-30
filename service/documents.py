@@ -14,6 +14,8 @@ Page semantics (honest):
 import os
 from typing import Callable, List, Optional
 
+from service.structure import structure_split
+
 Page = dict   # {"page": int, "text": str, "approx": bool}
 Doc = dict    # {kind, ref_id, domain_id, title, text, source, page, approx}
 
@@ -85,14 +87,27 @@ def _chunk(text: str, size: int, overlap: int) -> List[str]:
 
 
 def pages_to_docs(pages: List[Page], source: str, domain: str = "", kind: str = "doc",
-                  chunk_chars: int = 1500, overlap: int = 200) -> List[Doc]:
+                  chunk_chars: int = 1500, overlap: int = 200,
+                  structure_aware: bool = False) -> List[Doc]:
     """Map extracted pages to neutral docs, splitting long pages into chunks while KEEPING the page
     number. ref_id encodes page (+ chunk index) so a citation resolves to a page: 'source#p3' /
-    'source#p3.2'. `page`/`source`/`approx` ride along for citation formatting (see rag links)."""
+    'source#p3.2'. `page`/`source`/`approx` ride along for citation formatting (see rag links).
+
+    `structure_aware=True` cuts a numbered document on its own clause boundaries and prefixes each
+    part with a deterministic identity anchor instead of using the blind character window. Measured
+    on multi-clause RU contracts: the answering clause reaches the prompt 0.406 -> 0.812 of the time
+    at slightly fewer context tokens (service/structure.py has the table). Falls back to the
+    character window for any page that is short or not numbered, so unstructured documents are
+    unaffected.
+    """
     docs: List[Doc] = []
     title = os.path.basename(source) or source
     for pg in pages:
-        chunks = _chunk(pg.get("text", ""), chunk_chars, overlap)
+        chunks = None
+        if structure_aware:
+            chunks = structure_split(pg.get("text", ""), title=title)
+        if chunks is None:
+            chunks = _chunk(pg.get("text", ""), chunk_chars, overlap)
         for ci, piece in enumerate(chunks):
             ref = f"{source}#p{pg['page']}" + (f".{ci + 1}" if len(chunks) > 1 else "")
             docs.append({"kind": kind, "ref_id": ref, "domain_id": str(domain),
@@ -102,7 +117,12 @@ def pages_to_docs(pages: List[Page], source: str, domain: str = "", kind: str = 
 
 
 def ingest_document(path: str, domain: str = "", kind: str = "doc",
-                    chunk_chars: int = 1500, overlap: int = 200) -> List[Doc]:
-    """End-to-end: a file path -> page-cited docs ready for build_index."""
+                    chunk_chars: int = 1500, overlap: int = 200,
+                    structure_aware: bool = False) -> List[Doc]:
+    """End-to-end: a file path -> page-cited docs ready for build_index.
+
+    `structure_aware=True` is the measured win for numbered documents (contracts); see
+    pages_to_docs and service/structure.py."""
     return pages_to_docs(extract(path), source=os.path.basename(path), domain=domain, kind=kind,
-                         chunk_chars=chunk_chars, overlap=overlap)
+                         chunk_chars=chunk_chars, overlap=overlap,
+                         structure_aware=structure_aware)
