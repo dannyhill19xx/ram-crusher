@@ -27,17 +27,37 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$RepoRoot = (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)),
-  [string]$Model = ""
+  # Resolved in the BODY, not here. Windows PowerShell 5.1 leaves $PSScriptRoot EMPTY during
+  # param-block default evaluation (it is populated in the body, and in PS7 everywhere), so a
+  # default referencing it throws before the script can log anything — measured, not assumed.
+  [string]$RepoRoot = "",
+  [string]$Model = "",
+  # Verify the job can run (paths, settings file, claude on PATH) without spending an agent run.
+  # Without this the only way to test the scheduled task was to let it do a full day's work.
+  [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $RepoRoot) {
+  $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+  $RepoRoot = Split-Path -Parent $here
+}
 Set-Location -LiteralPath $RepoRoot
 
 $stamp   = Get-Date -Format "yyyy-MM-dd"
 $logDir  = Join-Path $RepoRoot "logs/daily-loop"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $logFile = Join-Path $logDir "$stamp.log"
+
+# Tee-Object in Windows PowerShell 5.1 writes UTF-16 with no -Encoding switch, which makes the log
+# unreadable in a terminal and un-greppable. Write UTF-8 explicitly instead.
+function Write-Log {
+  param([Parameter(ValueFromPipeline = $true)][string]$Line)
+  process {
+    Write-Output $Line
+    Add-Content -LiteralPath $script:logFile -Value $Line -Encoding UTF8
+  }
+}
 
 # The prompt stays SHORT and points at the committed protocol: a prompt is not a good place to
 # keep a process, because it cannot be reviewed in a diff. The protocol file can.
@@ -67,13 +87,31 @@ if (-not (Test-Path $settings)) { throw "loop settings not found: $settings" }
 $claudeArgs = @("-p", $prompt, "--settings", $settings)
 if ($Model) { $claudeArgs += @("--model", $Model) }
 
-"=== daily optimization loop: $(Get-Date -Format 'u') ===" | Tee-Object -FilePath $logFile
+"=== daily optimization loop: $(Get-Date -Format 'u') ===" | Write-Log
+
+if ($DryRun) {
+  $claudeCmd = Get-Command claude -ErrorAction SilentlyContinue
+  $checks = [ordered]@{
+    "repo root"      = (Test-Path (Join-Path $RepoRoot ".git"))
+    "loop settings"  = (Test-Path $settings)
+    "log writable"   = (Test-Path $logFile)
+    "claude on PATH" = [bool]$claudeCmd
+  }
+  foreach ($k in $checks.Keys) {
+    "{0,-16} {1}" -f $k, $(if ($checks[$k]) { "OK" } else { "FAIL" }) | Write-Log
+  }
+  "claude path      $(if ($claudeCmd) { $claudeCmd.Source } else { '(not found)' })" | Write-Log
+  $bad = @($checks.Values | Where-Object { -not $_ }).Count
+  "=== dry run finished: $bad failing check(s) ===" | Write-Log
+  exit $bad
+}
+
 try {
-  & claude @claudeArgs 2>&1 | Tee-Object -FilePath $logFile -Append
+  & claude @claudeArgs 2>&1 | Write-Log
   $code = $LASTEXITCODE
 } catch {
-  $_ | Out-String | Tee-Object -FilePath $logFile -Append
+  $_ | Out-String | Write-Log
   $code = 1
 }
-"=== finished: $(Get-Date -Format 'u') exit=$code ===" | Tee-Object -FilePath $logFile -Append
+"=== finished: $(Get-Date -Format 'u') exit=$code ===" | Write-Log
 exit $code
