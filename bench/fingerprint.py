@@ -9,6 +9,7 @@ win to a code change. `compare` refuses to treat differing fingerprints as compa
 """
 import os
 import platform
+import shutil
 import subprocess
 import sys
 
@@ -79,6 +80,55 @@ def total_ram_bytes():
         return 0
 
 
+def storage_facts(paths=(".",)):
+    """Facts about the storage this project actually writes to, per volume.
+
+    The harness recorded CPU, RAM and SIMD but nothing about disk — while this project's whole
+    design writes its overflow tier to NVMe. Two things measured here change how a benchmark
+    number should be read, and both were invisible before:
+
+    - **Free-space fraction.** A nearly-full volume raises write amplification and can collapse
+      write throughput, so a run on a 3%-free volume is not comparable to one on a 58%-free volume.
+      (Measured on this box 2026-07-30: C: was at 3% free.)
+    - **Whether the OS pagefile shares the volume.** "Never swap, offload to NVMe instead" assumes
+      the offload target is not the swap target. On this box the pagefile sits on E: — the same
+      volume as the models and shard stores, on the same single physical NVMe — so the two compete
+      for one device's flash, controller and SLC cache. The design still differs (file-backed clean
+      pages reclaim to a file rather than dirty-swapping, and eviction is controlled instead of OS
+      thrash) but there is no bandwidth advantage to claim.
+    """
+    out = {}
+    for p in paths:
+        try:
+            usage = shutil.disk_usage(p)
+        except Exception:
+            continue
+        drive = os.path.splitdrive(os.path.abspath(p))[0] or p
+        out[drive] = {"total_bytes": usage.total, "free_bytes": usage.free,
+                      "free_fraction": round(usage.free / usage.total, 4) if usage.total else None}
+    pagefiles = _pagefile_volumes()
+    if pagefiles is not None:
+        for drive, facts in out.items():
+            facts["shares_volume_with_pagefile"] = drive.upper() in pagefiles
+        out["_pagefile_volumes"] = sorted(pagefiles)
+    return out
+
+
+def _pagefile_volumes():
+    """Drive letters hosting a Windows pagefile, or None when it cannot be determined."""
+    if sys.platform != "win32":
+        return None
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-CimInstance Win32_PageFileUsage).Name -join ';'"],
+            capture_output=True, text=True, timeout=30)
+        names = [n.strip() for n in (res.stdout or "").split(";") if n.strip()]
+        return {os.path.splitdrive(n)[0].upper() for n in names} or set()
+    except Exception:
+        return None
+
+
 def cpu_flags():
     """What the SILICON can do, via CPUID — independent of what the build uses.
 
@@ -109,6 +159,30 @@ _CAPABILITY_MAP = {
     "avx512_bf16": "AVX512_BF16",
     "amx_int8": "AMX_INT8",
 }
+
+
+LOW_FREE_FRACTION = 0.10        # below this, write amplification climbs and throughput can collapse
+
+
+def storage_warnings(fp):
+    """Human-readable cautions about the storage a run was measured on.
+
+    Deliberately NOT part of `comparable_key`: free space changes by the hour, so gating
+    comparability on it would mark every run incomparable. A warning is the right strength — it
+    tells the reader why a number may be low without discarding it.
+    """
+    msgs = []
+    for drive, facts in (fp.get("storage") or {}).items():
+        if drive.startswith("_") or not isinstance(facts, dict):
+            continue
+        frac = facts.get("free_fraction")
+        if frac is not None and frac < LOW_FREE_FRACTION:
+            msgs.append(f"{drive} is {frac * 100:.0f}% free — a nearly-full volume raises write "
+                        f"amplification; write-path numbers may understate the device")
+        if facts.get("shares_volume_with_pagefile"):
+            msgs.append(f"{drive} also hosts the OS pagefile — the offload tier and swap share one "
+                        f"device, so 'offload instead of swap' buys control, not bandwidth")
+    return msgs
 
 
 def unused_capabilities(fp):
@@ -170,6 +244,8 @@ def collect(with_runtime=True):
         "git_dirty": _git_dirty(),
     }
     fp["cpu_flags"] = cpu_flags()               # capability (CPUID), cheap, no runtime needed
+    fp["storage"] = storage_facts((".",))       # free space + pagefile co-location on the tier
+                                                # this project writes its overflow to
     if with_runtime:
         fp["simd"] = llama_simd_flags()         # usage (what the build actually compiled in)
         fp["packages"] = package_versions()
