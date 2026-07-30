@@ -23,6 +23,7 @@ job is to give experiments enough resolution to be distinguishable; the club set
 real-data regression gate, and any adopted change must hold on both.
 """
 import random
+import re
 
 # Deterministic by construction: one seed, no clock, no external state -- so a number measured
 # today is comparable to the same number measured next month.
@@ -147,6 +148,211 @@ def build_queries(n_per_kind=10):
     q.append(("политика обработки персональных данных", set(), "abstain"))
     q.append(("вакансии в команде клуба", set(), "abstain"))
     return q
+
+
+# --------------------------------------------------------------------------- long documents
+#
+# A separate corpus, because the short one above CANNOT measure chunking: its documents are
+# 22-37 words, so every chunk_tokens setting yields exactly one chunk per document (verified
+# 2026-07-30 before running a sweep that would have been meaningless). Chunk granularity only
+# matters when a document is long enough to split and the answer lives in ONE part of it --
+# which is precisely the legal appliance's reality: multi-page contracts where the question is
+# about a single clause.
+#
+# The metric also has to change. Document-level recall is nearly insensitive to chunk size (the
+# right contract is found either way); what moves is whether the *answering clause* actually
+# reaches the prompt, and how many tokens are spent getting it there. So each query carries an
+# `answer_marker`: a distinctive string that must appear in the packed context for the model to
+# have any chance of answering. That is the quantity that connects retrieval to correctness.
+
+_CLAUSES = [
+    ("предмет", "Предметом договора является оказание услуг {topic} силами исполнителя."),
+    ("стоимость", "Стоимость работ по настоящему договору составляет {amount} рублей."),
+    ("срок", "Срок выполнения работ составляет {term} рабочих дней с даты подписания."),
+    ("оплата", "Оплата производится в течение {pay_days} банковских дней после приёмки."),
+    ("неустойка", "Неустойка за просрочку составляет {penalty} процента за каждый день просрочки."),
+    ("приёмка", "Приёмка результата оформляется актом в течение {accept_days} дней."),
+    ("конфиденциальность",
+     "Стороны обязуются сохранять конфиденциальность в течение {nda_years} лет после исполнения."),
+    ("расторжение",
+     "Договор может быть расторгнут при уведомлении за {notice} календарных дней."),
+    ("форс-мажор",
+     "Стороны освобождаются от ответственности при обстоятельствах непреодолимой силы."),
+    ("споры", "Споры рассматриваются в арбитражном суде города {court}."),
+]
+
+# Answer markers are PHRASES anchored to their clause, never bare values. A bare number is
+# hopeless as a marker in a document full of numbers: measured 2026-07-30, "21" matched the
+# clause NUMBER 21 in every contract and "0.1" matched inside "0.15", so the first grounding
+# measurement was badly inflated. `penalty` is formatted to two decimals for the same reason —
+# "0.10" is not a substring of "0.15", while "0.1" is.
+_MARKERS = {
+    "неустойка": "{penalty} процента",
+    "оплата": "{pay_days} банковских дней",
+    "конфиденциальность": "в течение {nda_years} лет",
+    "споры": "города {court}",
+}
+
+# 16 distinct courts, so a 12-document corpus never reuses one. Reuse would make an answer
+# marker ambiguous: the value would appear in two contracts and a context retrieved from the
+# WRONG one would score as correctly grounded. Measured on 2026-07-30 with a 10-court cycle,
+# that inflated grounding_rate above doc_hit_rate — an impossible ordering that gave the bug away.
+_COURTS = ["Москвы", "Санкт-Петербурга", "Казани", "Екатеринбурга", "Новосибирска",
+           "Самары", "Уфы", "Перми", "Омска", "Тюмени", "Волгограда", "Воронежа",
+           "Саратова", "Краснодара", "Челябинска", "Иркутска"]
+
+# Boilerplate identical across every contract. Real agreements are mostly this, with the
+# answering clause a single line inside it -- so without filler the task is unrealistically easy
+# AND chunk granularity cannot bind (a 100-word document fits any budget whole). The filler is
+# deliberately the SAME in all documents: it carries no discriminating signal, which is what
+# forces retrieval to work on the few value-bearing lines.
+_FILLER = [
+    "Настоящий договор составлен в двух экземплярах, имеющих одинаковую юридическую силу.",
+    "Все изменения и дополнения к договору действительны при оформлении в письменном виде.",
+    "Стороны подтверждают, что обладают необходимой правоспособностью для заключения договора.",
+    "Исполнитель самостоятельно определяет способы и методы выполнения работ.",
+    "Заказчик обязуется предоставить исполнителю необходимую для работ информацию.",
+    "Стороны назначают ответственных лиц для оперативного взаимодействия по договору.",
+    "Переписка сторон по электронной почте признаётся юридически значимой.",
+    "Уступка прав по договору третьим лицам допускается только с согласия другой стороны.",
+    "Недействительность отдельного положения не влечёт недействительности договора в целом.",
+    "Стороны не несут ответственности за упущенную выгоду друг друга.",
+    "К договору применяется материальное право Российской Федерации.",
+    "Договор вступает в силу с момента подписания уполномоченными представителями сторон.",
+    "Стороны обязуются уведомлять об изменении реквизитов в течение пяти рабочих дней.",
+    "Работы выполняются в объёме, согласованном сторонами в приложении к договору.",
+]
+
+
+def build_long_corpus(n_docs=12):
+    """Multi-clause contracts (~10 clauses, ~180-220 words each) with per-document values, so a
+    query must locate the right clause of the right contract. Returns docs + a lookup of the
+    values used, so queries and their answer markers stay consistent with the text."""
+    docs, facts = [], {}
+    if n_docs > len(_COURTS):
+        raise ValueError(f"n_docs must be <= {len(_COURTS)} so court names stay unique")
+    for i in range(n_docs):
+        _short, topic = _COMMUNITIES[i % len(_COMMUNITIES)]
+        v = {
+            "topic": topic,
+            "amount": 100_000 * (i + 1),
+            "term": 10 + 5 * i,
+            "pay_days": 3 + i,
+            "penalty": f"{0.05 * (i + 1):.2f}",      # 2 decimals: "0.10" is not a substring of "0.15"
+            "accept_days": 5 + i,
+            # every value must be UNIQUE across the corpus, or its answer marker matches text in
+            # another contract and a wrong-document hit scores as correct grounding
+            "nda_years": 21 + i,
+            "notice": 15 + 5 * i,
+            "court": _COURTS[i],
+        }
+        # Interleave value-bearing clauses with shared boilerplate so the answering line is a
+        # small fraction of the document, as in a real agreement.
+        parts, fi = [], 0
+        for _name, tpl in _CLAUSES:
+            parts.append(tpl.format(**v))
+            for _ in range(2):
+                parts.append(_FILLER[fi % len(_FILLER)])
+                fi += 1
+        body = " ".join(f"{n + 1}. {p}" for n, p in enumerate(parts))
+        ref = f"L{i}"
+        facts[ref] = v
+        docs.append({"kind": "contract", "ref_id": ref, "domain_id": ref,
+                     "title": f"Договор оказания услуг {topic}", "text": body})
+    return docs, facts
+
+
+def build_long_queries(facts):
+    """[(query, gold_ref_ids, clause_name, answer_marker)] over build_long_corpus().
+
+    Each query names its contract by an unambiguous attribute (the amount) and asks about ONE
+    clause. `answer_marker` is the exact substring the packed context must contain — the clause
+    value — so grounding is checked against the text the model would actually see, not against a
+    document id it never sees.
+    """
+    qs = []
+    refs = sorted(facts, key=lambda r: int(r[1:]))
+    asks = {
+        "неустойка": "какая неустойка в договоре на {amt} рублей",
+        "оплата": "через сколько дней оплата по договору на {amt} рублей",
+        "споры": "в каком суде рассматриваются споры по договору на {amt} рублей",
+        "конфиденциальность": "сколько лет действует конфиденциальность в договоре на {amt} рублей",
+    }
+    for ref in refs[:8]:
+        v = facts[ref]
+        for clause, ask in asks.items():
+            qs.append((ask.format(amt=v["amount"]), {ref}, clause,
+                       _MARKERS[clause].format(**v)))
+    return qs
+
+
+def marker_found(marker, text):
+    """Is `marker` present in `text` at WORD BOUNDARIES?
+
+    Plain `in` is wrong for this and produced two rounds of inflated numbers on 2026-07-30:
+    "3 банковских дней" is a substring of "13 банковских дней", so a wrong contract's clause
+    scored as the right one. Anchoring both ends at word boundaries fixes the whole class rather
+    than the instances (re-numbering the values would only have moved the collision)."""
+    if not marker:
+        return False
+    pattern = re.escape(marker)
+    if re.match(r"\w", marker):
+        pattern = r"\b" + pattern
+    if re.search(r"\w$", marker):
+        pattern = pattern + r"\b"
+    return re.search(pattern, text) is not None
+
+
+def assert_markers_unambiguous(docs, queries):
+    """Every answer marker must occur in EXACTLY ONE document, else grounding is unmeasurable.
+
+    Without this, a marker present in two contracts lets a context retrieved from the wrong one
+    count as correctly grounded. That happened on 2026-07-30 (`nda_years` cycled over four values,
+    courts over ten) and produced `grounding_rate` ABOVE `doc_hit_rate` — an ordering that cannot
+    occur if grounding requires the right document, which is what exposed the flaw. Called by the
+    experiment so the instrument fails loudly instead of reporting inflated numbers.
+    """
+    problems = []
+    for _q, gold, clause, marker in queries:
+        owners = [d["ref_id"] for d in docs if marker_found(marker, d["text"])]
+        if len(owners) != 1:
+            problems.append(f"marker {marker!r} ({clause}) appears in {owners or 'NO'} documents, "
+                            f"expected exactly one (gold {sorted(gold)})")
+    if problems:
+        raise AssertionError("ambiguous answer markers:\n  " + "\n  ".join(problems))
+    return True
+
+
+def score_grounding(contexts, queries, ranked_per_query=None, token_count_fn=None):
+    """Did the ANSWER reach the prompt, and at what token cost?
+
+    `contexts[i]` is the packed context string for `queries[i]`; `ranked_per_query[i]` the
+    ordered ref_ids (optional). Returns:
+      grounding_rate  — fraction of queries whose context contains the answer marker. This is the
+                        CEILING on answer accuracy: a value the model never sees cannot be quoted.
+      doc_hit_rate    — fraction whose top-3 documents included the right contract. Reported
+                        separately because right-document/wrong-clause counts as success for a
+                        document-level recall metric while being useless to the model — the gap
+                        between the two rates is exactly what chunk granularity controls.
+      context_tokens  — mean real token count of the packed context (the latency price).
+      tokens_per_hit  — context_tokens / grounding_rate: tokens spent per successfully grounded
+                        answer, the efficiency number a chunking change should improve.
+    """
+    grounded = doc_hits = 0
+    toks = []
+    for i, (ctx, (_q, gold, _clause, marker)) in enumerate(zip(contexts, queries)):
+        if marker_found(marker, ctx):
+            grounded += 1
+        if ranked_per_query is not None and gold & set(ranked_per_query[i][:3]):
+            doc_hits += 1
+        toks.append(token_count_fn(ctx) if token_count_fn else len(ctx.split()))
+    n = len(queries) or 1
+    rate = grounded / n
+    mean_toks = sum(toks) / len(toks) if toks else 0.0
+    return {"grounding_rate": rate,
+            "doc_hit_rate": (doc_hits / n) if ranked_per_query is not None else None,
+            "context_tokens": mean_toks,
+            "tokens_per_hit": (mean_toks / rate) if rate else float("inf")}
 
 
 def score(ranked_per_query, queries, k=3):
