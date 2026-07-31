@@ -87,7 +87,10 @@ if (-not (Test-Path $settings)) { throw "loop settings not found: $settings" }
 $claudeArgs = @("-p", $prompt, "--settings", $settings)
 if ($Model) { $claudeArgs += @("--model", $Model) }
 
-"=== daily optimization loop: $(Get-Date -Format 'u') ===" | Write-Log
+# [datetime]::UtcNow, not Get-Date -Format 'u': .NET's "u" specifier appends a literal Z WITHOUT
+# converting, so on a UTC+5 box it stamped local time and labelled it UTC. A log that lies about
+# its own timestamps is worse than one with no timestamps.
+"=== daily optimization loop: $([datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss')) UTC ===" | Write-Log
 
 if ($DryRun) {
   $claudeCmd = Get-Command claude -ErrorAction SilentlyContinue
@@ -113,5 +116,5 @@ try {
   $_ | Out-String | Write-Log
   $code = 1
 }
-"=== finished: $(Get-Date -Format 'u') exit=$code ===" | Write-Log
+"=== finished: $([datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss')) UTC exit=$code ===" | Write-Log
 exit $code
