@@ -54,3 +54,54 @@ def test_every_clause_is_found_in_the_parts_the_splitter_actually_produces():
     parts = structure_split(CLAUSED, title="c.pdf")
     assert [clause_numbers_in(p) for p in parts] == [
         ["1", "2", "3", "4"], ["5", "6", "7", "8", "9"], ["10", "11", "12", "13", "14"]]
+
+
+from service.rag import build_index, search_clauses
+
+
+def _store(docs):
+    # build_index, not a bare ContextStore: production always supplies the RU stemmer, and
+    # without it BM25 is exact-match only, so "просрочка" cannot reach "просрочкой".
+    return build_index(docs, chunk_tokens=1000, overlap=0)
+
+
+DOCS = [
+    {"text": "1. Предметом договора является залог товаров в обороте. "
+             "2. Стоимость предмета залога 45000000 рублей.",
+     "kind": "contract", "ref_id": "z1.pdf#p2", "title": "Договор залога № 88", "page": 2},
+    {"text": "1. Поставщик передаёт товар. 2. Неустойка 0.15 процента за день просрочки.",
+     "kind": "contract", "ref_id": "p1.pdf#p5", "title": "Договор поставки № 12", "page": 5},
+]
+
+
+def test_returns_parts_with_coordinates_not_prompt_text():
+    hits = search_clauses(_store(DOCS), "залог товаров в обороте", k=5)
+    assert hits, "expected at least one hit"
+    top = hits[0]
+    assert top["doc_id"] == "z1.pdf#p2"
+    assert top["title"] == "Договор залога № 88"
+    assert top["page"] == 2
+    assert top["clause_nums"] == ["1", "2"]
+    assert "залог товаров в обороте" in top["text"]
+    assert top["score"] > 0
+
+
+def test_orders_by_relevance():
+    hits = search_clauses(_store(DOCS), "неустойка просрочка", k=5)
+    assert hits[0]["doc_id"] == "p1.pdf#p5"
+
+
+def test_respects_k():
+    assert len(search_clauses(_store(DOCS), "договор", k=1)) <= 1
+
+
+def test_zero_score_hits_are_dropped_so_the_ui_can_show_nothing():
+    """An empty result list is the honest answer to a query the archive cannot serve."""
+    assert search_clauses(_store(DOCS), "квантовая хромодинамика", k=5) == []
+
+
+def test_kind_filter_narrows_results():
+    docs = DOCS + [{"text": "1. Настоящая претензия направлена в связи с просрочкой.",
+                    "kind": "claim", "ref_id": "c1.pdf#p1", "title": "Претензия", "page": 1}]
+    hits = search_clauses(_store(docs), "просрочка", k=5, kinds=["claim"])
+    assert hits and all(h["kind"] == "claim" for h in hits)
