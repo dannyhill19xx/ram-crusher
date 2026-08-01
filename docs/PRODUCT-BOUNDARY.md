@@ -106,6 +106,6 @@ sovereignty pitch. So they physically possess whatever is delivered, and the pro
 and llama.cpp. A competent team can rewrite it. What they cannot cheaply reproduce is the
 *measurements* behind the tuning — the bench harness, the RU eval sets, and the constants each
 experiment established (the 3.22 tokens-per-word budget correction, structure-aware chunking at
-0.375 → 0.812 grounding, the KV `dtype_bytes` fix, the AVX-512 and MoE numbers). Those live in
+0.406 → 0.812 grounding, the KV `dtype_bytes` fix, the AVX-512 and MoE numbers). Those live in
 `bench/`, `spike/` and `docs/optimization/`, none of which ships. The moat is already outside the
 box; keeping the engine binary protects the convenience, and the measurements protect the advantage.

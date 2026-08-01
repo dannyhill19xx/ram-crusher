@@ -60,8 +60,12 @@ def classify(title, text=""):
     — e.g. front-matter "Страхование ответственности сторон произведено..." before "ДОГОВОР
     ПОСТАВКИ" files the contract as `insurance` (measured 2026-08-01, keyword at offset 78 vs
     heading at 150). Far narrower than the bug it replaced, which triggered on a match ANYWHERE in
-    the document. The type is editable after ingest, so a wrong guess costs one click; a third
-    heuristic stacked on the other two would cost predictability.
+    the document. A third heuristic stacked on the other two would cost predictability.
+
+    NOTE ON THE COST OF A WRONG GUESS: earlier text here said "the type is editable after ingest,
+    so a wrong guess costs one click". That was never true — there is no edit route, no edit UI and
+    no per-document type field a user can change. Until one exists, a misclassification is
+    permanent until re-ingest, and the accepted edges above are more expensive than they look.
     """
     low_title = (title or "").lower()
     for key, pattern in _RULES:
