@@ -36,8 +36,35 @@ def test_no_avatar_image_is_requested():
     assert "googleusercontent" not in _client().get("/").text
 
 
-def test_a_path_outside_the_assets_directory_is_refused():
-    """The asset route takes a filename from the URL; it must not become a file-read primitive
-    inside a law firm's server."""
-    r = _client().get("/assets/../../../service/config.py")
+def test_a_dotdot_path_never_reaches_the_handler():
+    """Documents the outer layer: httpx and Starlette normalize `..` before routing, so this
+    payload 404s at the router. Kept so nobody mistakes it for proof that OUR guard works."""
+    assert _client().get("/assets/../../../service/config.py").status_code in (403, 404)
+
+
+def test_an_encoded_backslash_traversal_is_refused_by_our_guard():
+    """The vector that actually reaches asset(): a backslash is not a URL path separator, so
+    Starlette's {name} convertor passes it through untouched — but pathlib treats it as a
+    directory separator on Windows. Measured 2026-08-01: without the guard,
+    (_ASSETS / name).resolve() lands on the real service/config.py and FileResponse serves it.
+    A stylesheet route must not become a file-read primitive inside a law firm's server."""
+    r = _client().get("/assets/..%5C..%5C..%5Cservice%5Cconfig.py")
     assert r.status_code in (403, 404)
+    assert "RagConfig" not in r.text
+
+
+def test_no_page_reaches_outside_the_contour():
+    """`/` shares _CSS with most pages, but /legal/doc/{id} renders through report.py's own inline
+    stylesheet and would not be caught by scanning the home page alone."""
+    c = _client()
+    for path in ("/", "/login", "/legal/search?q=залог", "/legal/draft"):
+        html = c.get(path).text
+        assert not EXTERNAL.findall(html), f"{path} reaches outside the contour"
+
+
+def test_the_report_module_has_no_external_references():
+    """render_report ships its own stylesheet; scan the source directly since reaching the page
+    needs a stored analysis."""
+    from pathlib import Path
+    src = Path("integrations/legal/report.py").read_text(encoding="utf-8")
+    assert not EXTERNAL.findall(src), "report.py reaches outside the contour"
