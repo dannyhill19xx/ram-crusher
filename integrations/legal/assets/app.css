@@ -52,12 +52,20 @@ a { color: #1d3357; }
 .hit .body { font-size: 15px; line-height: 1.55; margin-top: 4px; }
 .hit mark { background: rgba(176, 137, 79, .2); border-bottom: 2px solid var(--gold); color: inherit; }
 .hit .acts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
-.hit.current { border-left-color: var(--navy); background: #fff; box-shadow: 0 1px 6px rgba(20, 36, 63, .1); }
+/* The cited part must read as "this is the one you came for" against a page of plain .hit blocks
+   (var(--gold) border on var(--mist)). Kept: border-left-color: var(--navy) -- from both rules,
+   swaps the gold citation-marker border for navy, the same accent the top bar and headings use
+   for "this is structural/current chrome, not body text". Kept: background: #fff6e6 -- the newer
+   warm cream tint, not the older rule's background:#fff, because on the app's own #eef1f5 page
+   background a pure white block barely differs from `.card`'s white, while the cream is the
+   actual visible "beige block" a lawyer's eye can find on a long scroll. Kept: box-shadow from the
+   older rule -- it's a subtle navy-tinted lift (matches the tint already used on `.card`), and it
+   layers fine under a cream fill; dropping it would have been reflexive, not deliberate, since it
+   was doing real work (elevating the block, not fighting the background change).*/
+.hit.current { border-left-color: var(--navy); background: #fff6e6; box-shadow: 0 1px 6px rgba(20, 36, 63, .1); }
 
 .sep { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
 
 .empty { color: var(--slate); font-style: italic; padding: 12px 0; }
 .empty .drop { border: 2px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center;
                color: var(--slate); font-style: normal; margin-top: 10px; }
-
-.hit.current { background: #fff6e6; border-left-color: var(--navy); }
