@@ -14,9 +14,11 @@ Endpoints:
   GET  /legal/search?q=      semantic search over indexed documents (results with page citations)
   GET  /health
 """
+import hashlib
 import html
 import os
 import re as _re
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -162,6 +164,27 @@ def _login_page(error: bool = False) -> str:
           <button type="submit">Войти</button>
         </form>
       </div>""")
+
+
+def _draft_filename(buf: FormulationBuffer) -> str:
+    """ASCII-safe, distinguishing name for a draft export.
+
+    A hardcoded 'draft.docx' left three exports in one session indistinguishable in Downloads
+    (draft.docx, draft (1).docx, draft (2).docx — the browser's own disambiguation, not ours) short
+    of opening each. The item count and a short hash of the assembled text are DERIVED FROM THE
+    BUFFER'S OWN CONTENTS, so they're deterministic and testable without mocking the clock: two
+    exports of different buffers get a different name every time, with no timing dependency. The
+    trailing timestamp additionally tells apart two exports of the SAME unchanged buffer (export,
+    go do something else, export again) — that part is not asserted in tests, by design.
+
+    ASCII-only rather than RFC 6266's `filename*=UTF-8''...`: nothing here needs to carry the
+    Russian document title (that's inside the .docx, not the filename), so a bare `filename=` is
+    both sufficient and safe in clients that don't parse the extended form.
+    """
+    n = buf.count()
+    digest = hashlib.sha256(buf.assemble().encode("utf-8")).hexdigest()[:8]
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return f"draft-{n}-{digest}-{stamp}.docx"
 
 
 def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
@@ -463,17 +486,45 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     @app.get("/legal/buffer", response_class=HTMLResponse)
     def buffer_view():
         items = app.state.buffer.items()
+        # Each item's own <form> closes before the next item's opens (siblings inside `blocks`,
+        # which itself sits beside — never inside — the "Очистить всё" form below): none of these
+        # are nested inside another <form>, which browsers would otherwise silently drop.
         blocks = "".join(
             f'<div class="hit"><span class="cite">'
             f'{html.escape(format_citation(i["title"], i["page"], i["clause_nums"]))}</span>'
-            f'<div class="body">{html.escape(i["text"])}</div></div>' for i in items)
-        action = ('<a href="/legal/buffer/export"><button>Выгрузить DOCX</button></a>'
-                  if items else '<div class="muted">Буфер пуст.</div>')
+            f'<div class="body">{html.escape(i["text"])}</div>'
+            f'<div class="acts">'
+            f'<form method="post" action="/legal/buffer/remove" style="display:inline">'
+            f'<input type="hidden" name="doc_id" value="{html.escape(i["doc_id"] or "")}">'
+            f'<button type="submit">Убрать</button></form></div></div>' for i in items)
+        if items:
+            clear_form = ('<form method="post" action="/legal/buffer/clear" style="display:inline">'
+                          '<button type="submit">Очистить всё</button></form>')
+            action = (f'<a href="/legal/buffer/export"><button>Выгрузить DOCX</button></a> '
+                      f'{clear_form}')
+        else:
+            action = '<div class="muted">Буфер пуст.</div>'
         return _page(f'<div class="col results"><h2>Проект документа</h2>'
                      f'<div class="muted">Общий буфер команды: черновик — один на всех '
                      f'пользователей приложения в этой версии; двое юристов, работающих '
                      f'одновременно, увидят и соберут одни и те же фрагменты.</div>'
                      f'{blocks}{action}</div>')
+
+    @app.post("/legal/buffer/remove")
+    def buffer_remove(doc_id: str = Form(...)):
+        # A doc_id already absent (someone else — this buffer is SHARED — clicked "Убрать" on the
+        # same item first) is NOT an error: the caller's desired end state, this doc_id gone, already
+        # holds. `FormulationBuffer.remove` is pop(doc_id, None) precisely so this is idempotent, the
+        # same way buffer_add's dedup-by-doc_id already makes re-adding harmless.
+        app.state.buffer.remove(doc_id)
+        st.log("buffer_remove", doc_id)
+        return RedirectResponse("/legal/buffer", status_code=303)
+
+    @app.post("/legal/buffer/clear")
+    def buffer_clear():
+        app.state.buffer.clear()
+        st.log("buffer_clear", "")
+        return RedirectResponse("/legal/buffer", status_code=303)
 
     @app.get("/legal/buffer/export")
     def buffer_export():
@@ -482,10 +533,11 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             raise HTTPException(status_code=400, detail="буфер пуст")
         data = build_draft_docx("Проект документа", app.state.buffer.assemble())
         st.log("buffer_export", f"{len(items)} формулировок")
+        filename = _draft_filename(app.state.buffer)
         return Response(content=data,
                         media_type="application/vnd.openxmlformats-officedocument."
                                    "wordprocessingml.document",
-                        headers={"Content-Disposition": 'attachment; filename="draft.docx"'})
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     @app.get("/legal/search", response_class=HTMLResponse)
     def search(q: str = ""):
