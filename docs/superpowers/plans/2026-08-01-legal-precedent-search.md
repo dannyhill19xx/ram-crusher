@@ -4,7 +4,7 @@
 
 **Goal:** Turn the legal appliance into a precedent-search application: a lawyer searches the whole archive in Russian, gets back the exact contract *part* that answers them with a page-and-clause-range citation, and reuses that wording in a draft.
 
-**Architecture:** The retrieval core already returns parts (`service/structure.py`, measured 0.375 → 0.812 grounding). This plan exposes those parts through a new `search_clauses()` seam in the engine, adds bulk archive seeding and document-type classification, and rebuilds the legal UI around search — with all assets vendored so the appliance still works offline. Tenant-specific pieces (document types, formulation buffer) live in `integrations/legal/`; the engine stays domain-agnostic, enforced by `tests/test_layering.py`.
+**Architecture:** The retrieval core already returns parts (`service/structure.py`, measured 0.406 → 0.812 grounding). This plan exposes those parts through a new `search_clauses()` seam in the engine, adds bulk archive seeding and document-type classification, and rebuilds the legal UI around search — with all assets vendored so the appliance still works offline. Tenant-specific pieces (document types, formulation buffer) live in `integrations/legal/`; the engine stays domain-agnostic, enforced by `tests/test_layering.py`.
 
 **Tech Stack:** Python 3.11, FastAPI, pytest, existing `service/` engine (BM25 + fastembed hybrid, llama.cpp generation), SQLite via `integrations/legal/store.py`.
 

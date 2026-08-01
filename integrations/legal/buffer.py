@@ -8,8 +8,14 @@ from integrations.legal.citation import format_citation
 
 
 class FormulationBuffer:
-    """In-memory, per-session. Ordered by insertion; `doc_id` is the identity, so clicking the
-    same result twice does not duplicate a clause in the draft."""
+    """In-memory and per-PROCESS, not per-session: `webapp.py` holds one instance on `app.state`,
+    so the whole team collects into the same draft and each lawyer sees the others' clauses. That
+    is the honest scope of a single-team appliance without a session store, and the buffer page
+    says so to the user. Do not read "per-session" into this class — an earlier version of this
+    docstring claimed it and contradicted both the code and the UI.
+
+    Ordered by insertion; `doc_id` is the identity, so clicking the same result twice does not
+    duplicate a clause in the draft."""
 
     def __init__(self):
         self._items = {}
