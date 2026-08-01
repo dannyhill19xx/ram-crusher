@@ -12,6 +12,7 @@ tenant shares; anything domain-specific lives in the caller."""
 from ramcrusher.store import ContextStore
 from ramcrusher.retriever import BM25Retriever, EmbeddingRetriever, HybridRetriever, make_stemmer
 from ramcrusher.policy import Candidate, KnapsackPolicy
+from service.structure import clause_numbers_in
 
 _WORDS = lambda s: len(s.split())
 _policy = KnapsackPolicy()
@@ -218,3 +219,45 @@ def retrieve_and_pack(store: ContextStore, question, domain, fresh, budget_token
                 link["page"] = ch.page
             links.append(link)
     return context, links
+
+
+def search_clauses(store: ContextStore, query, k=10, kinds=(), domain=()):
+    """Return the matching PARTS with their coordinates, ranked — the search seam.
+
+    Distinct from retrieve_and_pack, which packs prompt text for generation under a budget. Here
+    the caller is a human reading results, so nothing is packed or truncated: each hit carries
+    where it came from (`doc_id`, `page`, `clause_nums`) so the UI can cite it and open the
+    document at that place.
+
+    Hits with score <= 0 are dropped rather than ranked. An empty list is the honest answer to a
+    query the archive cannot serve; padding it with the least-irrelevant part is how a retriever
+    invites confabulation (measured 2026-07-30: hybrid RRF scores every chunk > 0, which destroyed
+    the abstain path entirely).
+
+    Filters, then truncates to `k` — not the reverse. `retrieve_scored` already scores and sorts
+    every chunk in the index, so asking it for the whole index costs only the final slice; an
+    over-fetch multiple like the old `k*3` would silently return fewer than `k` whenever `kinds`/
+    `domain` is narrow enough to drop most of a smaller window, and the caller has no way to tell
+    "no more matches exist" from "the window was too small".
+    """
+    kind_set, domain_set = set(kinds or ()), set(domain or ())
+    out = []
+    for chunk, score in store.retrieve_scored(query, k=len(store.chunks) or k):
+        if score <= 0:
+            continue
+        if kind_set and chunk.kind not in kind_set:
+            continue
+        if domain_set and chunk.domain_id not in domain_set:
+            continue
+        out.append({
+            "doc_id": chunk.ref_id,
+            "title": chunk.title or chunk.source,
+            "kind": chunk.kind,
+            "page": chunk.page,
+            "clause_nums": clause_numbers_in(chunk.text),
+            "text": chunk.text,
+            "score": float(score),
+        })
+        if len(out) >= k:
+            break
+    return out
