@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 
 from service.rag import build_index, retrieve_and_pack, search_clauses
 from service.review import review_document
+from service.structure import clause_numbers_in
 from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
@@ -59,9 +60,24 @@ def _highlight(text, query):
 
 def _render_hit(hit, query):
     cite = html.escape(format_citation(hit["title"], hit["page"], hit["clause_nums"]))
+    doc_id = hit["doc_id"] or ""
+    # `doc_id` is "source#page.index" (e.g. "z1.pdf#p2.2"): html.escape() does NOT percent-encode,
+    # so a naive f-string href puts a literal "#" in the URL and the browser (correctly) treats
+    # everything from "#" onward as a FRAGMENT that never reaches the server -- `part` would arrive
+    # truncated to "z1.pdf" and the document view could never mark the cited part `current`. quote()
+    # percent-encodes each value BEFORE it goes into the URL; html.escape() then escapes the
+    # resulting href for safe placement inside the `href="..."` attribute (a separate, unrelated
+    # escaping step -- HTML-attribute safety, not URL safety).
+    if doc_id:
+        href = html.escape(
+            f"/legal/doc?src={quote(doc_id.split('#')[0], safe='')}"
+            f"&part={quote(doc_id, safe='')}&q={quote(query or '', safe='')}")
+        open_btn = f'<a href="{href}"><button type="button">Открыть</button></a>'
+    else:
+        open_btn = '<button type="button" disabled>Открыть</button>'
     return (f'<div class="hit"><span class="cite">{cite}</span>'
             f'<div class="body">{_highlight(hit["text"], query)}</div>'
-            f'<div class="acts"><button>Открыть</button><button>Скопировать</button>'
+            f'<div class="acts">{open_btn}<button>Скопировать</button>'
             f'<button>Вставить в проект</button></div></div>')
 
 
@@ -331,6 +347,44 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         st.log("export_docx", f"doc {doc_id}")
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         headers={"Content-Disposition": f'attachment; filename="report-{doc_id}.docx"'})
+
+    @app.get("/legal/doc", response_class=HTMLResponse)
+    def document(src: str = "", part: str = "", q: str = ""):
+        """The whole document, anchored at the part the citation pointed to.
+
+        Parts are matched by the `source#page.index` prefix of ref_id, so a citation stays valid
+        as the archive grows — nothing depends on a chunk's position in the index.
+
+        A chunk with no `ref_id` has no identity: `(c.ref_id or "").split("#")[0]` would map every
+        such chunk to the same key "", so a blank `src` — or one that matched only ref_id-less
+        chunks — would render an arbitrary mixture of unrelated documents as if they were one, with
+        `chunks[0].title` naming only the first. Instead a chunk is only a candidate when it HAS a
+        ref_id, and a blank/whitespace `src` is rejected outright rather than treated as a key that
+        happens to match nothing (or worse, everything ref_id-less).
+
+        `q` (optional): the query the lawyer arrived from, carried over from the search hit's
+        "Открыть" link so the matched terms stay highlighted on the document page too — landing on
+        a wall of text with no highlight wastes the trip that citation promised.
+        """
+        src = (src or "").strip()
+        if not src:
+            raise HTTPException(status_code=404, detail="документ не найден")
+        chunks = [c for c in getattr(app.state.index, "chunks", [])
+                  if c.ref_id and c.ref_id.split("#")[0] == src]
+        if not chunks:
+            raise HTTPException(status_code=404, detail="документ не найден")
+        chunks.sort(key=lambda c: (c.page or 0, c.ref_id or ""))
+        blocks = []
+        for c in chunks:
+            cls = "hit current" if c.ref_id == part else "hit"
+            cite = html.escape(format_citation(c.title, c.page, clause_numbers_in(c.text)))
+            blocks.append(f'<div class="{cls}" id="{html.escape(c.ref_id or "")}">'
+                          f'<span class="cite">{cite}</span>'
+                          f'<div class="body">{_highlight(c.text, q)}</div></div>')
+        title = html.escape(chunks[0].title or src)
+        return _page(f'<div class="col results"><h2>{title}</h2>'
+                     f'<div class="muted">{len(chunks)} фрагментов</div>'
+                     f'<div style="margin-top:16px;">{"".join(blocks)}</div></div>')
 
     @app.get("/legal/draft", response_class=HTMLResponse)
     def draft_form():
