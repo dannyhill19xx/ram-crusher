@@ -15,7 +15,15 @@ class FormulationBuffer:
         self._items = {}
 
     def add(self, hit):
-        self._items.setdefault(hit["doc_id"], dict(hit))
+        """Last write wins, insertion order preserved. Re-adding a part after the document was
+        re-indexed must bring the corrected text: `setdefault` kept the stale copy, which left the
+        draft asserting wording the cited source no longer contains."""
+        doc_id = (hit or {}).get("doc_id")
+        if not doc_id:
+            raise ValueError("формулировка без doc_id: её нельзя ни процитировать, ни открыть")
+        if not (hit.get("text") or "").strip():
+            raise ValueError(f"формулировка {doc_id} без текста")
+        self._items[doc_id] = dict(hit)
 
     def remove(self, doc_id):
         self._items.pop(doc_id, None)
@@ -34,5 +42,6 @@ class FormulationBuffer:
         blocks = []
         for it in self._items.values():
             cite = format_citation(it.get("title"), it.get("page"), it.get("clause_nums"))
+            # it["text"] is safe here: add() guarantees it exists and is non-empty
             blocks.append(f"{it['text'].strip()}\n[{cite}]" if cite else it["text"].strip())
         return "\n\n".join(blocks)
