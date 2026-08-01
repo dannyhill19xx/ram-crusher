@@ -1,8 +1,17 @@
+import ast
+import re
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
-from integrations.legal.auth import Auth, parse_users
+from integrations.legal.auth import (ANONYMOUS_ENV, Auth, parse_users, require_access_control,
+                                     resolve_secret)
 from integrations.legal.store import LegalStore
 from integrations.legal.webapp import create_legal_app
+
+REPO = Path(__file__).resolve().parents[2]
+DEPLOY = REPO / "deploy" / "legal"
 
 
 def _fake(system, context, question, max_tokens):
@@ -136,3 +145,195 @@ def test_read_routes_stay_open_to_a_viewer(tmp_path):
     for path in ("/", "/legal/documents", "/legal/buffer", "/legal/buffer/export",
                  "/legal/draft", "/legal/search?q=договор", "/legal/seed"):
         assert c.get(path).status_code == 200, f"{path} is closed to a viewer"
+
+
+# --- Defect 1: the cookie key was printed in the source, and the shipped deployment had no login --
+#
+# Reproduced 2026-08-01 on this branch: with LEGAL_PASSWORD set and LEGAL_SECRET unset,
+#   Auth({}, secret=None).issue("mallory", "admin")
+# minted a cookie that got 200 on `/?q=залог` with the archive text rendered, and 303 (accepted)
+# on POST /legal/analyze. No password involved — only the constant "legal-appliance-secret" that
+# anyone reading the public source could type. Compounding it, everything shipped in deploy/legal/
+# pointed at LEGAL_USERS= empty, i.e. no login at all on 0.0.0.0:8000.
+
+OLD_HARDCODED_SECRET = "legal-appliance-secret"
+
+
+def test_the_source_code_constant_is_gone(monkeypatch):
+    """Grepping the module is the only test that cannot be satisfied by moving the constant."""
+    src = (REPO / "integrations" / "legal" / "auth.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    literals = [n.value for n in ast.walk(tree)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert OLD_HARDCODED_SECRET not in literals, "a shared default cookie key is still in the source"
+
+
+def test_a_cookie_forged_with_the_old_constant_is_refused(tmp_path, monkeypatch):
+    """The exact reproduction, inverted: the forged admin session must not reach the archive."""
+    monkeypatch.delenv("LEGAL_SECRET", raising=False)
+    c = _client(tmp_path, password="correct-horse")
+    for forger in (Auth({}, secret=None), Auth({}, secret=OLD_HARDCODED_SECRET)):
+        c.cookies.set(Auth.COOKIE, forger.issue("mallory", "admin"))
+        read = c.get("/?q=залог", follow_redirects=False)
+        assert read.status_code == 303 and read.headers["location"] == "/login"
+        assert "залог" not in read.text                       # no archive content leaks with it
+        # the write path answered 303 before too — but as "upload accepted", so assert WHERE it goes
+        write = c.post("/legal/analyze", files={"file": ("d.txt", b"x", "text/plain")},
+                       follow_redirects=False)
+        assert write.status_code == 303 and write.headers["location"] == "/login"
+        c.cookies.clear()
+
+
+def test_two_processes_without_a_configured_secret_do_not_share_a_key(monkeypatch):
+    """With LEGAL_SECRET unset each Auth gets its own random key, so a token minted anywhere else
+    — including in an attacker's copy of this source — verifies nowhere."""
+    monkeypatch.delenv("LEGAL_SECRET", raising=False)
+    a, b = Auth({"u": ("pw", "lawyer")}), Auth({"u": ("pw", "lawyer")})
+    assert a.secret != b.secret and len(a.secret) >= 32
+    assert b.claims(a.issue("u", "lawyer", now=1000), now=1050) is None
+
+
+def test_a_configured_secret_still_survives_a_restart(monkeypatch):
+    """The escape from per-process randomness is the documented one: set LEGAL_SECRET."""
+    monkeypatch.setenv("LEGAL_SECRET", "a-real-deployment-secret")
+    a, b = Auth({"u": ("pw", "lawyer")}), Auth({"u": ("pw", "lawyer")})
+    assert b.claims(a.issue("u", "lawyer", now=1000), now=1050) == {"user": "u", "role": "lawyer"}
+
+
+def test_a_missing_secret_is_announced_loudly(monkeypatch, capsys):
+    """Random-per-process is safe but visible: sessions drop on restart, and the operator has to be
+    told why rather than filing a ghost bug."""
+    monkeypatch.delenv("LEGAL_SECRET", raising=False)
+    Auth({"u": ("pw", "lawyer")})
+    err = capsys.readouterr().err
+    assert "LEGAL_SECRET" in err and "restart" in err.lower()
+
+
+def test_no_announcement_when_there_is_nothing_to_protect(monkeypatch, capsys):
+    """No users configured -> the cookie gates nothing; a warning there is noise that trains people
+    to ignore the real one."""
+    monkeypatch.delenv("LEGAL_SECRET", raising=False)
+    Auth()
+    assert "LEGAL_SECRET" not in capsys.readouterr().err
+
+
+def test_resolve_secret_prefers_the_explicit_value_then_the_environment(monkeypatch):
+    monkeypatch.setenv("LEGAL_SECRET", "from-env")
+    assert resolve_secret("explicit") == b"explicit"
+    assert resolve_secret(None) == b"from-env"
+    monkeypatch.setenv("LEGAL_SECRET", "   ")                 # whitespace is not a secret
+    assert resolve_secret(None) not in (b"", b"   ")
+
+
+# --- Defect 1b: the shipped default must not be an open archive ---------------------------------
+
+def test_the_appliance_refuses_to_serve_with_no_login_configured(monkeypatch):
+    monkeypatch.delenv(ANONYMOUS_ENV, raising=False)
+    with pytest.raises(RuntimeError) as ex:
+        require_access_control(None, None)
+    msg = str(ex.value)
+    assert "LEGAL_USERS" in msg and "LEGAL_PASSWORD" in msg and ANONYMOUS_ENV in msg
+
+
+def test_configured_credentials_satisfy_the_gate(monkeypatch):
+    monkeypatch.delenv(ANONYMOUS_ENV, raising=False)
+    assert require_access_control({"a": ("pw", "lawyer")}, None) == "authenticated"
+    assert require_access_control(None, "pw") == "authenticated"
+
+
+def test_an_explicit_opt_out_lets_a_single_user_pilot_run_open(monkeypatch, capsys):
+    """A genuine air-gapped single-user pilot may legitimately want no login. It has to be asked
+    for by name, and it has to be loud in the log."""
+    monkeypatch.setenv(ANONYMOUS_ENV, "1")
+    assert require_access_control(None, None) == "anonymous"
+    err = capsys.readouterr().err
+    assert ANONYMOUS_ENV in err and "WITHOUT a login" in err
+
+
+def test_the_opt_out_is_not_triggered_by_an_empty_or_accidental_value(monkeypatch):
+    for raw in ("", "  ", "0", "false", "no"):
+        monkeypatch.setenv(ANONYMOUS_ENV, raw)
+        with pytest.raises(RuntimeError):
+            require_access_control(None, None)
+
+
+# --- Defect 1c: the documented deployment path -------------------------------------------------
+
+def _env_example():
+    out = {}
+    for line in (DEPLOY / ".env.example").read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def test_the_documented_deployment_path_does_not_yield_an_open_archive(tmp_path, monkeypatch):
+    """Following deploy/legal/README.md verbatim used to publish the whole archive on
+    0.0.0.0:8000 with no login. Now the same path either refuses to start or asks for one."""
+    monkeypatch.delenv(ANONYMOUS_ENV, raising=False)
+    env = _env_example()
+    users = parse_users(env.get("LEGAL_USERS"))
+    password = env.get("LEGAL_PASSWORD") or None
+    if not (users or password):
+        with pytest.raises(RuntimeError) as ex:
+            require_access_control(users or None, password,
+                                   allow_anonymous=env.get(ANONYMOUS_ENV, ""))
+        assert "LEGAL_USERS" in str(ex.value)
+    else:                                              # or it ships credentials -> must be closed
+        app = create_legal_app(_fake, store=LegalStore(str(tmp_path / "l.db")),
+                               upload_dir=str(tmp_path / "up"), users=users or None,
+                               password=password)
+        assert TestClient(app).get("/", follow_redirects=False).status_code == 303
+
+
+def test_filling_in_the_credentials_the_example_documents_gives_a_protected_instance(tmp_path):
+    c = _client(tmp_path, users=parse_users("ivanov:s3cret:lawyer,petrova:pass:viewer"))
+    assert c.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert c.post("/login", data={"username": "ivanov", "password": "s3cret"},
+                  follow_redirects=False).status_code == 303
+    assert c.get("/").status_code == 200
+
+
+def test_the_env_example_names_the_opt_out_and_does_not_pre_enable_it():
+    text = (DEPLOY / ".env.example").read_text(encoding="utf-8")
+    assert ANONYMOUS_ENV in text, "the deliberate escape hatch must be visible where it is chosen"
+    assert not _env_example().get(ANONYMOUS_ENV), "the example must not ship anonymous access on"
+
+
+def test_compose_passes_the_opt_out_through_and_defaults_it_off():
+    text = (DEPLOY / "compose.yaml").read_text(encoding="utf-8")
+    assert ANONYMOUS_ENV in text, "the opt-out is unreachable from the shipped compose file"
+    m = re.search(rf'{ANONYMOUS_ENV}:\s*"\$\{{{ANONYMOUS_ENV}:-([^}}]*)\}}"', text)
+    assert m and m.group(1).strip() == "", f"compose defaults the opt-out to {m and m.group(1)!r}"
+
+
+def test_the_readme_security_section_states_the_actual_requirement():
+    """The section sold in the commercial proposal as «разграничение прав доступа» did not mention
+    authentication at all, while the deploy recipe above it left it off."""
+    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    section = text.split("## Security / compliance", 1)
+    assert len(section) == 2, "the security section is gone"
+    body = section[1].split("\n## ", 1)[0]
+    for token in ("LEGAL_USERS", "LEGAL_SECRET", ANONYMOUS_ENV):
+        assert token in body, f"the security section never mentions {token}"
+
+
+def test_the_one_command_deploy_sets_credentials():
+    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    recipe = text.split("## One-command deploy", 1)[1].split("\n## ", 1)[0]
+    assert "LEGAL_USERS" in recipe, "the copy-paste deploy recipe still never configures a login"
+
+
+def test_the_production_entry_point_refuses_an_accidentally_open_appliance():
+    """webapp_entry.py loads a 4.7 GB model at import time, so the wiring is asserted on its
+    source, the same way the abstain-floor wiring is."""
+    src = (REPO / "integrations" / "legal" / "webapp_entry.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    called = [n for n in ast.walk(tree)
+              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "require_access_control"]
+    assert called, "the production entry point never checks that a login is configured"
+    create = next(n.lineno for n in ast.walk(tree)
+                  if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "create_legal_app")
+    assert called[0].lineno < create, "the check must happen before the app (and model) is built"
