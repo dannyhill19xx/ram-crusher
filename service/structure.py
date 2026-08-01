@@ -36,9 +36,16 @@ term frequencies (measured on the club corpus, whose documents already start wit
 """
 import re
 
+_CLAUSE_NUMBER = r"\d{1,3}(?:\.\d{1,2})?"        # "4" or "4.1"; never "4.1.1"
 # A clause opener: "1. ", "12. ", "1.1 " at a line start or after whitespace. Deliberately narrow —
 # a looser pattern splits on decimals inside amounts ("0.05") and enumerations inside a sentence.
-_CLAUSE_START = re.compile(r"(?=(?:^|\s)\d{1,3}(?:\.\d{1,2})?\.\s)")
+_CLAUSE_START = re.compile(rf"(?=(?:^|\s){_CLAUSE_NUMBER}\.\s)")
+# Citation path: a clause opener STARTS A SENTENCE (preceded by ., !, ?, or newline), which a
+# price inside a sentence does not. The SPLITTER and CITATION paths share _CLAUSE_NUMBER but
+# must differ on context: _CLAUSE_START's "^|\s" is insufficient to reject "Цена 100.50. Клиент."
+# where 100.50 follows a word. Altering _CLAUSE_START here would silently invalidate the measured
+# 0.812 grounding figure; only the citation path gets sentence-boundary enforcement.
+_CLAUSE_CITE = re.compile(rf"(?:^|[.!?]\s|\n)\s*({_CLAUSE_NUMBER})\.\s")
 _MONEY = re.compile(r"\b\d{4,}\s*(?:руб|рубл|₽|USD|EUR)", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
@@ -58,12 +65,13 @@ def clause_numbers_in(text):
     """The numbered clauses present in `text`, in order of appearance, as strings ("4", "4.1").
 
     Kept separate from find_clauses because the CITATION needs the numbers while the SPLITTER
-    needs the text. Uses the same narrow pattern as _CLAUSE_START, so "0.15 процента" cannot be
-    read as a clause opener — a looser regex would cite a penalty rate as a clause number.
+    needs the text. Requires a clause to START A SENTENCE (after ., !, ?, or newline), not just
+    follow whitespace — this rejects "Цена 100.50." (price mid-sentence) but accepts "1. Предмет.
+    2. Стоимость" (genuine clauses).
     """
     if not text:
         return []
-    return [m.group(1) for m in re.finditer(r"(?:^|\s)(\d{1,3}(?:\.\d{1,2})?)\.\s", text)]
+    return [m.group(1) for m in _CLAUSE_CITE.finditer(text)]
 
 
 def anchor_parts(text, title=None, max_words=ANCHOR_WORDS):

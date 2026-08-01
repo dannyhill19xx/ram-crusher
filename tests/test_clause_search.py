@@ -25,3 +25,15 @@ def test_unnumbered_text_has_no_clauses():
 def test_empty_input_is_empty_list():
     assert clause_numbers_in("") == []
     assert clause_numbers_in(None) == []
+
+
+def test_a_price_before_a_period_is_not_a_clause_number():
+    """Found in review: "100.50." is shaped like sub-clause 100.50, and this function feeds the
+    citation a lawyer reads — «п. 100.50» would point at a clause that does not exist."""
+    assert clause_numbers_in("Цена товара 100.50. Доставка в течение 30 дней.") == []
+    assert clause_numbers_in("Стоимость 250.99. Клиент согласен.") == []
+
+
+def test_a_real_clause_after_a_price_is_still_found():
+    """The rejection must not swallow the genuine clause that follows."""
+    assert clause_numbers_in("Цена 100.50. Клиент согласен. 2. Сроки поставки.") == ["2"]
