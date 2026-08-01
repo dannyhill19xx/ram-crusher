@@ -54,6 +54,18 @@ def find_clauses(text):
     return parts if len(parts) >= MIN_CLAUSES else []
 
 
+def clause_numbers_in(text):
+    """The numbered clauses present in `text`, in order of appearance, as strings ("4", "4.1").
+
+    Kept separate from find_clauses because the CITATION needs the numbers while the SPLITTER
+    needs the text. Uses the same narrow pattern as _CLAUSE_START, so "0.15 процента" cannot be
+    read as a clause opener — a looser regex would cite a penalty rate as a clause number.
+    """
+    if not text:
+        return []
+    return [m.group(1) for m in re.finditer(r"(?:^|\s)(\d{1,3}(?:\.\d{1,2})?)\.\s", text)]
+
+
 def anchor_parts(text, title=None, max_words=ANCHOR_WORDS):
     """(head, ident) — the two halves of the anchor, kept separate so a part that already opens
     with the identifier gets only the head prepended instead of repeating itself.
