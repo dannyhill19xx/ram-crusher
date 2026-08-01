@@ -6,7 +6,9 @@ external CDN — works offline in the customer's contour). One factory, model in
 so it's testable with a fake and runs on any backend.
 
 Endpoints:
-  GET  /                     home: upload form + search + document list
+  GET  /                     search-first home: query the whole archive, get cited parts (spec §4.1)
+  GET  /legal/documents      upload form + document list (moved off "/" when search became the
+                             front door; still reachable, linked from the search header)
   POST /legal/analyze        upload a document -> ingest, analyze, index, store -> report
   GET  /legal/doc/{id}       stored risk report (render_report)
   GET  /legal/search?q=      semantic search over indexed documents (results with page citations)
@@ -14,16 +16,19 @@ Endpoints:
 """
 import html
 import os
+import re as _re
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
-from service.rag import build_index, retrieve_and_pack
+from service.rag import build_index, retrieve_and_pack, search_clauses
 from service.review import review_document
 from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
+from integrations.legal.citation import format_citation
+from integrations.legal.doctypes import DOC_TYPES
 from integrations.legal.docx_export import build_docx
 from integrations.legal.pipeline import analyze_document
 from integrations.legal.report import render_report
@@ -40,6 +45,23 @@ def _page(body: str) -> str:
             f'<div class="top"><h1>Юридический ассистент</h1>'
             f'<div class="s">Анализ договоров и поиск по документам · на вашем сервере</div></div>'
             f'{body}</div></body></html>')
+
+
+def _highlight(text, query):
+    """Wrap query words in <mark>. ESCAPES FIRST: document text is untrusted input, and this is a
+    law firm's browser — a contract containing markup must never become live HTML."""
+    out = html.escape(text)
+    for word in {w for w in _re.findall(r"\w{3,}", query or "", _re.UNICODE)}:
+        out = _re.sub(f"({_re.escape(html.escape(word))})", r"<mark>\1</mark>", out, flags=_re.I)
+    return out
+
+
+def _render_hit(hit, query):
+    cite = html.escape(format_citation(hit["title"], hit["page"], hit["clause_nums"]))
+    return (f'<div class="hit"><span class="cite">{cite}</span>'
+            f'<div class="body">{_highlight(hit["text"], query)}</div>'
+            f'<div class="acts"><button>Открыть</button><button>Скопировать</button>'
+            f'<button>Вставить в проект</button></div></div>')
 
 
 _SUPPORTED = (".pdf", ".docx", ".txt", ".md")
@@ -167,14 +189,17 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             raise HTTPException(status_code=404, detail="not found")
         return FileResponse(path, media_type="text/css" if name.endswith(".css") else None)
 
-    @app.get("/", response_class=HTMLResponse)
-    def home():
+    @app.get("/legal/documents", response_class=HTMLResponse)
+    def documents_page():
+        # Moved off "/" when search became the front door (spec §4.1) — the upload path and the
+        # document list stay fully reachable, just no longer the first thing a lawyer sees.
         rows = "".join(
             f'<tr><td>{d["id"]}</td><td>{html.escape(d["source"])}</td><td>{d["pages"] or "—"}</td>'
             f'<td>{"✔" if d["analyzed"] else "—"}</td>'
             f'<td>{"<a href=/legal/doc/"+str(d["id"])+">отчёт</a>" if d["analyzed"] else ""}</td></tr>'
             for d in st.list_documents()) or '<tr><td colspan=5 class="muted">пока нет документов</td></tr>'
         body = f"""
+        <div class="card muted"><a href="/">← Поиск по архиву</a></div>
         <div class="card"><h2>Загрузить договор на анализ</h2>
           <form action="/legal/analyze" method="post" enctype="multipart/form-data">
             <input type="file" name="file" accept=".pdf,.docx,.txt" required>
@@ -193,6 +218,44 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
           <table><tr><th>#</th><th>Документ</th><th>Стр.</th><th>Анализ</th><th></th></tr>{rows}</table>
         </div>"""
         return _page(body)
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(q: str = ""):
+        store = app.state.index
+        total = len(getattr(store, "chunks", []))
+        hits = search_clauses(store, q, k=10) if q and total else []
+        if not total:
+            body = ('<div class="empty"><h2>Архив пуст</h2>'
+                    '<div class="drop">Перетащите папку с архивом документов<br>'
+                    '<span class="muted">поиск заработает после индексации</span></div></div>')
+        elif q and not hits:
+            body = ('<div class="empty"><h2>Ничего не найдено</h2>'
+                    '<div class="muted">Уточните запрос или снимите фильтры.</div></div>')
+        else:
+            exact = "".join(_render_hit(h, q) for h in hits[:3])
+            rest = "".join(_render_hit(h, q) for h in hits[3:])
+            body = exact + ('<div class="sep">Ниже — менее точные совпадения</div>' + rest
+                            if rest else "")
+        filters = "".join(
+            f'<label><input type="checkbox" name="kind" value="{k}"> {html.escape(v)}</label><br>'
+            for k, v in DOC_TYPES.items())
+        return _page(f'''
+          <div class="layout">
+            <div class="col filters"><h3>Фильтры</h3>{filters}</div>
+            <div class="col results">
+              <form class="searchbar" method="get" action="/">
+                <input type="text" name="q" value="{html.escape(q)}"
+                       placeholder="Как мы формулировали залог товаров в обороте?">
+                <button type="submit">Найти</button>
+              </form>
+              <div class="muted">Поиск по {total} фрагментам архива · со ссылкой на документ и страницу
+                · <a href="/legal/documents">Загрузить / документы →</a></div>
+              <div style="margin-top:16px;">{body}</div>
+              <div class="muted" style="margin-top:24px;">
+                Результаты — кандидаты для проверки юристом. Формулировки приведены дословно из архива.</div>
+            </div>
+            <div class="col related"><h3>Похожие документы</h3><div class="muted">—</div></div>
+          </div>''')
 
     @app.post("/legal/analyze")
     async def analyze(file: UploadFile = File(...)):
