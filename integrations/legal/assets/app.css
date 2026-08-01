@@ -66,6 +66,16 @@ a { color: #1d3357; }
 
 .sep { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
 
+/* Archive-seed report. The per-file failure list is the reason the page exists, so it is styled
+   to be read, not tucked away as muted small print: a seed that indexed 480 of 500 documents
+   looks exactly like a clean one until a lawyer's search comes back empty. */
+.failures { margin-top: 12px; font-size: 14px; }
+.failures b { color: var(--risk-high); }
+.failures ul { margin: 6px 0 0; padding-left: 20px; }
+.failures li { color: var(--slate); line-height: 1.5; }
+code { background: var(--mist); border: 1px solid var(--line); border-radius: 4px;
+       padding: 1px 5px; font-size: 13px; }
+
 .empty { color: var(--slate); font-style: italic; padding: 12px 0; }
 .empty .drop { border: 2px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center;
                color: var(--slate); font-style: normal; margin-top: 10px; }

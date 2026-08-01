@@ -57,7 +57,8 @@ def test_no_page_reaches_outside_the_contour():
     """`/` shares _CSS with most pages, but /legal/doc/{id} renders through report.py's own inline
     stylesheet and would not be caught by scanning the home page alone."""
     c = _client()
-    for path in ("/", "/login", "/legal/search?q=залог", "/legal/draft"):
+    for path in ("/", "/login", "/legal/search?q=залог", "/legal/draft", "/legal/documents",
+                 "/legal/seed", "/legal/buffer"):
         html = c.get(path).text
         assert not EXTERNAL.findall(html), f"{path} reaches outside the contour"
 
