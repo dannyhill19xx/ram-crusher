@@ -313,10 +313,10 @@ def test_a_numbering_restart_is_visible_in_the_returned_clause_numbers():
     assert straddling, "expected at least one part to straddle the annex's renumbering"
 
 
-@pytest.mark.xfail(reason="integrations/legal/citation.py renders nums[0]-nums[-1] unordered; "
-                          "the fix is app-side and outside this change's file scope",
-                   strict=False)
 def test_a_rendered_range_never_runs_backwards():
+    """Was a non-strict xfail while the fix sat in another file's scope. Marker removed once
+    `format_citation` landed the ordering check: a NON-STRICT xfail that regresses silently
+    reverts to xfail and fails nothing, so it is not a guard — it is a note that looks like one."""
     hits = search_clauses(_index((RESTART, TITLE)), "спецификация приложение договор", k=20)
     for h in hits:
         cite = format_citation(h["title"], h["page"], h["clause_nums"])
