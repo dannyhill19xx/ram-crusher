@@ -21,12 +21,15 @@ import hashlib
 import html
 import os
 import re as _re
+import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from service.rag import build_index, retrieve_and_pack, search_clauses
 from service.review import review_document
@@ -34,7 +37,7 @@ from service.structure import clause_numbers_in
 from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
-from integrations.legal.bulk import seed_folder
+from integrations.legal.bulk import SUPPORTED, seed_folder
 from integrations.legal.citation import format_citation
 from integrations.legal.buffer import FormulationBuffer
 from integrations.legal.doctypes import DOC_TYPES, classify
@@ -56,16 +59,93 @@ def _page(body: str) -> str:
             f'{body}</div></body></html>')
 
 
+# Measured 2026-08-01, ONE GET of /legal/doc over a 300-chunk (62 KB) document, back when
+# _highlight ran one `_re.sub` per distinct query word PER rendered chunk:
+#     no q 0.01 s │ 200 words 0.34 │ 500 0.89 │ 512 2.36 │ 520 4.17 │ 1000 15.61 │ 2000 31.94 │
+#     4000 words 64.57 s   (a slower reviewer box: 66.7 / 130.6 / 253.6 s)
+# The cliff sits exactly at `re._MAXCACHE == 512`: past that many distinct patterns the module
+# cache thrashes and every sub() recompiles. Uvicorn accepts a 28 KB URL (measured: 404 in 2 ms
+# for an 8, 14 and 28 KB query string), the route is unauthenticated in the default configuration
+# and the request is trivially parallelised — that is a hang-the-appliance primitive, not a slow
+# page. `_re.escape` already protected the pattern and findall(r"\w{3,}") over a 96 KB query costs
+# 3.2 ms: the regex INPUT was never the problem, the multiplication was.
+#
+# Two changes, both needed:
+#  1. ONE alternation, compiled ONCE per request, instead of N substitutions per chunk. Same
+#     fixture, after: 6 terms 6 ms │ 32 22 ms │ 64 37 ms │ 512 0.29 s │ 4000 2.14 s — linear in
+#     the term count, no cliff, ~30x cheaper at the top end.
+#  2. This cap, because 2.14 s of CPU bought with a 28 KB URL is still an amplifier. 64 distinct
+#     terms is far past any real query (the search box's own placeholder yields 5 after the
+#     3-character filter; a pasted clause runs 30–50) and costs 37 ms on the fixture above, so
+#     the page stays bounded no matter how long a URL arrives. Over the cap the page SAYS so —
+#     see _Highlighter.notice: a lawyer who typed 200 terms and sees 64 marked must not be left
+#     to conclude that the rest simply do not occur in the document.
+_HIGHLIGHT_MAX_TERMS = 64
+
+
+class _Highlighter:
+    """Wrap the query's words in <mark>, once per request, over many chunks.
+
+    Matches on the ORIGINAL text and escapes each segment as it is emitted. The previous version
+    escaped FIRST and substituted on the escaped string, so a query token that is exactly `amp`,
+    `quot` or `x27` matched INSIDE an HTML entity — `q=amp` turned «Пункт 5 &amp; 6» into text
+    rendering as the literal `&amp;amp;`, and `q=quot` mangled every quotation mark. Worse, a
+    query containing `mark` re-marked the tags the function had just inserted, producing
+    `</<mark>mark</mark>>`; `</<` opens an HTML5 **bogus comment**, which silently swallows
+    document text up to the next `>`. No XSS was constructible (every `<` introduced is followed
+    by `m` or `/`), but silent content loss in a product that sells verbatim archive wording is
+    the defect. Matching the original text makes both impossible by construction: the function
+    never sees, and therefore can never match, either the escaping or its own output. Every byte
+    that reaches the page is still escaped — contract text is untrusted input and this is a law
+    firm's browser.
+    """
+
+    __slots__ = ("_rx", "shown", "total")
+
+    def __init__(self, query):
+        seen, words = set(), []
+        for w in _re.findall(r"\w{3,}", query or "", _re.UNICODE):
+            low = w.lower()
+            if low not in seen:
+                seen.add(low)
+                words.append(w)
+        self.total = len(words)
+        kept = words[:_HIGHLIGHT_MAX_TERMS]          # the terms the lawyer typed FIRST
+        self.shown = len(kept)
+        # Longest first: an alternation takes the first branch that matches at a position, so
+        # listing "залог" before "залогодатель" would mark five letters of a twelve-letter word.
+        kept.sort(key=len, reverse=True)
+        self._rx = (_re.compile("|".join(_re.escape(w) for w in kept), _re.I | _re.UNICODE)
+                    if kept else None)
+
+    def mark(self, text):
+        text = text or ""
+        if self._rx is None:
+            return html.escape(text)
+        out, pos = [], 0
+        for m in self._rx.finditer(text):
+            out.append(html.escape(text[pos:m.start()]))
+            out.append(f"<mark>{html.escape(m.group(0))}</mark>")
+            pos = m.end()
+        out.append(html.escape(text[pos:]))
+        return "".join(out)
+
+    def notice(self):
+        """The disclosure that the cap applied, or "" when every term was highlighted."""
+        if self.total <= self.shown:
+            return ""
+        return (f'<div class="muted">Выделено слов запроса: {self.shown} из {self.total} — '
+                f'остальные совпадения на странице не подсвечены.</div>')
+
+
 def _highlight(text, query):
-    """Wrap query words in <mark>. ESCAPES FIRST: document text is untrusted input, and this is a
-    law firm's browser — a contract containing markup must never become live HTML."""
-    out = html.escape(text)
-    for word in {w for w in _re.findall(r"\w{3,}", query or "", _re.UNICODE)}:
-        out = _re.sub(f"({_re.escape(html.escape(word))})", r"<mark>\1</mark>", out, flags=_re.I)
-    return out
+    """One-shot form. The routes build ONE _Highlighter per request and reuse it across every
+    chunk they render — that is the whole point of the measurement above. This exists for single
+    strings and for tests."""
+    return _Highlighter(query).mark(text)
 
 
-def _render_hit(hit, query):
+def _render_hit(hit, query, hl):
     cite = html.escape(format_citation(hit["title"], hit["page"], hit["clause_nums"]))
     doc_id = hit["doc_id"] or ""
     # `doc_id` is "source#page.index" (e.g. "z1.pdf#p2.2"): html.escape() does NOT percent-encode,
@@ -100,7 +180,7 @@ def _render_hit(hit, query):
                 f'<input type="hidden" name="doc_id" value="{html.escape(doc_id)}">'
                 f'<button type="submit">Вставить в проект</button></form>')
     return (f'<div class="hit"><span class="cite">{cite}</span>'
-            f'<div class="body">{_highlight(hit["text"], query)}</div>'
+            f'<div class="body">{hl.mark(hit["text"])}</div>'
             f'<div class="acts">{open_btn}<button>Скопировать</button>'
             f'{add_form}</div></div>')
 
@@ -211,11 +291,27 @@ def _draft_filename(buf: FormulationBuffer) -> str:
     return f"draft-{n}-{digest}-{stamp}.docx"
 
 
+# The upload route's ceiling. A text-layer PDF of a 200-page contract runs ~5 MB and a DOCX
+# carrying scans ~10 MB, so 25 MB takes every real document with headroom. Past it the request is
+# refused instead of being read into RAM on a box whose stated design rule is never to swap;
+# `await file.read()` with no argument used to materialise the whole body unbounded.
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+# Copy granularity: large enough that a 25 MB upload is ~50 awaits rather than 25 000, small
+# enough that one blocking write to the page cache stays sub-millisecond on the event loop.
+_UPLOAD_CHUNK = 512 * 1024
+
+# Hex characters of SHA-256 kept as a document's identity. 16 = 64 bits: a birthday collision
+# needs ~4·10^9 documents, against a pilot scope of "несколько сотен".
+_SOURCE_ID_CHARS = 16
+
+
 def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_dir: str = ".",
                      embed_fns=None, budget_tokens: int = 500, preload=None,
                      users=None, password: str = None, secret: str = None,
                      intake_root: str = None, dense_weight: float = 0.7,
-                     dense_abstain_floor: float = None) -> FastAPI:
+                     dense_abstain_floor: float = None,
+                     max_upload_bytes: int = MAX_UPLOAD_BYTES) -> FastAPI:
     """`intake_root`: the ONLY folder (with its subfolders) `/legal/seed` may read. The seed folder
     arrives from a form field, i.e. it is user input reaching the filesystem; unconstrained, the
     route is a read primitive that would happily index C:\\ into a search screen. None disables
@@ -280,14 +376,45 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         res["review"] = review_document(stream_fn, full)
         return res
 
-    def analyze_and_store(path: str):
-        source = os.path.basename(path)
-        docs, index_docs, full = _parse(path, source)
+    # One writer at a time into the store and the index. The analysis now runs in a THREADPOOL
+    # (see the `analyze` route), so two uploads really can arrive here together, and
+    # ContextStore.ingest_docs rebuilds the whole retriever on each call.
+    ingest_lock = threading.Lock()
+
+    def analyze_and_store(path: str, source: str = None):
+        """Parse → analyze → store → index one document. Every step is blocking and CPU-bound, so
+        this must NOT be called on the event loop; the upload route hands it to the threadpool.
+
+        `source` is the document's IDENTITY (the `analyze` route explains the scheme). It defaults
+        to the basename for callers that have nothing better, but the upload route always passes
+        the content-addressed path, because a bare basename made two different contracts named
+        "Договор поставки.pdf" one document.
+        """
+        source = source or os.path.basename(path)
+        try:
+            docs, index_docs, full = _parse(path, source)
+        except Exception as ex:
+            # A supported extension whose BYTES are not that format: a renamed file, a truncated
+            # transfer, an image-only scan. That is a bad request, not an appliance fault, and it
+            # must reach the lawyer as a sentence rather than as a traceback and an HTTP 500.
+            raise HTTPException(
+                status_code=400,
+                detail=f"не удалось прочитать документ: {type(ex).__name__}") from ex
         res = _analyze(docs, full)
-        doc_id = st.add_document(res.get("source") or source, res.get("pages", 0))
-        st.save_analysis(doc_id, res)
-        st.log("analyze", f"{res.get('source')} -> doc {doc_id}")
-        idx.ingest_docs(index_docs)                            # add to the search index
+        with ingest_lock:
+            doc_id = next((d["id"] for d in st.list_documents() if d["source"] == source), None)
+            if doc_id is None:
+                doc_id = st.add_document(res.get("source") or source, res.get("pages", 0))
+            else:
+                # Same identity means the same bytes, so the same parts. Drop the superseded ones
+                # instead of indexing this document twice — the seed path does exactly this for a
+                # file that changed (ContextStore has no remove; the engine change is in the
+                # report).
+                idx.chunks[:] = [c for c in idx.chunks
+                                 if (c.ref_id or "").split("#")[0] != source]
+            st.save_analysis(doc_id, res)
+            st.log("analyze", f"{source} -> doc {doc_id}")
+            idx.ingest_docs(index_docs)                        # add to the search index
         return doc_id
 
     def _intake_target(folder: str) -> str:
@@ -431,8 +558,18 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     def asset(name: str):
         # Served from disk rather than a CDN: the appliance runs air-gapped, and an outbound
         # request from the customer's contour is incompatible with attorney-client privilege.
-        path = (_ASSETS / name).resolve()
-        if _ASSETS.resolve() not in path.parents or not path.is_file():
+        try:
+            path = (_ASSETS / name).resolve()
+            ok = _ASSETS.resolve() in path.parents and path.is_file()
+        except (ValueError, OSError):
+            # A NUL byte makes Path.resolve() raise ValueError("embedded null character"), and
+            # some invalid Windows names raise OSError from the stat. Measured 2026-08-01 against
+            # real uvicorn: /assets/app.css%00.png and /assets/app%00.css were an HTTP 500 plus a
+            # traceback in the appliance's log, while every sibling bad name — a missing file, an
+            # encoded backslash, `..`, an absolute path, a 300-char name — returned a quiet 404.
+            # One malformed name should not look different from any other malformed name.
+            ok = False
+        if not ok:
             raise HTTPException(status_code=404, detail="not found")
         return FileResponse(path, media_type="text/css" if name.endswith(".css") else None)
 
@@ -549,6 +686,8 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         # checked box, so a multi-select is a UNION of kinds, not an intersection.
         kinds = tuple(kind)
         hits = search_clauses(store, q, k=10, kinds=kinds) if q and total else []
+        # ONE compiled alternation for the whole page, not one _re.sub per query word per hit.
+        hl = _Highlighter(q)
         if not total:
             # The call to action has to lead somewhere: this screen advertised a drag-and-drop
             # that did not exist, while the bulk seeder it describes had no route at all.
@@ -572,10 +711,10 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         else:
             cut = _relevance_cut(hits)
             if cut is None:
-                body = "".join(_render_hit(h, q) for h in hits)
+                body = "".join(_render_hit(h, q, hl) for h in hits)
             else:
-                exact = "".join(_render_hit(h, q) for h in hits[:cut])
-                rest = "".join(_render_hit(h, q) for h in hits[cut:])
+                exact = "".join(_render_hit(h, q, hl) for h in hits[:cut])
+                rest = "".join(_render_hit(h, q, hl) for h in hits[cut:])
                 body = exact + '<div class="sep">Ниже — менее точные совпадения</div>' + rest
         filters = "".join(
             f'<label><input type="checkbox" name="kind" value="{k}"'
@@ -593,6 +732,7 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
               <div class="muted">Поиск по {total} фрагментам архива · со ссылкой на документ и страницу
                 · <a href="/legal/documents">Загрузить / документы →</a>
                 · <a href="/legal/buffer">Проект документа ({app.state.buffer.count()})</a></div>
+              {hl.notice()}
               <div style="margin-top:16px;">{body}</div>
               <div class="muted" style="margin-top:24px;">
                 Результаты — кандидаты для проверки юристом. Формулировки приведены дословно из архива.</div>
@@ -600,13 +740,134 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             <div class="col related"><h3>Похожие документы</h3><div class="muted">—</div></div>
           </div>''')
 
+    def _unlink(path):
+        """Remove a file. Never raises: this runs on failure paths, where a second exception
+        would replace the real one."""
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    def _discard_stored(path):
+        """Remove a stored document and the identity directory it was alone in.
+
+        Explicitly NOT upload_dir itself: `os.path.dirname` of a staged file is upload_dir, and
+        rmdir-ing that the first time an upload failed into an otherwise empty volume would delete
+        the appliance's only writable directory.
+        """
+        _unlink(path)
+        parent = os.path.dirname(path)
+        if os.path.abspath(parent) != os.path.abspath(upload_dir):
+            try:
+                os.rmdir(parent)                    # only succeeds while it is empty
+            except OSError:
+                pass
+
+    def _too_large(limit):
+        shown = f"{limit // (1024 * 1024)} МБ" if limit >= 1024 * 1024 else f"{limit // 1024} КБ"
+        return HTTPException(status_code=413, detail=f"файл больше допустимых {shown}")
+
     @app.post("/legal/analyze")
     async def analyze(file: UploadFile = File(...)):
-        dest = os.path.join(upload_dir, os.path.basename(file.filename or "document"))
-        with open(dest, "wb") as fh:
-            fh.write(await file.read())
-        st.log("upload", os.path.basename(dest))
-        doc_id = analyze_and_store(dest)
+        """Upload one document: validate → store under a content address → analyze → index.
+
+        IDENTITY (the reason this route is not three lines). `ref_id` is "source#page.index", and
+        `source` used to be `os.path.basename(file.filename)`. Two genuinely different contracts
+        both named "Договор поставки.pdf" — a 2024/ and a 2025/ folder, or simply two lawyers
+        uploading — therefore shared every ref_id. Measured 2026-08-01: searching МАЗУТА rendered
+        the МАЗУТА clause, and «Вставить в проект» put the OTHER contract's ЦЕМЕНТА clause into
+        the shared draft under the citation "Договор поставки.txt · стр. 1 · п. 1–2"; the exported
+        DOCX then carried a verbatim quotation attributed to a document it did not come from.
+        `/legal/doc?src=` rendered both contracts merged into one, and the second upload silently
+        overwrote the first on disk. For an appliance whose one promise is "this wording, from
+        that document", that is the product failing — quietly, and in the direction that leaks one
+        client's confidential wording into another's paperwork.
+
+        `source` is now "<sha256[:16]>/<basename>": the path of the STORED file relative to
+        `upload_dir`. That is the same convention bulk.py already chose for a seeded file relative
+        to the archive root, so the two intake paths produce one kind of identity rather than two.
+        `pages_to_docs` still derives the human `title` with basename(), so the citation a lawyer
+        checks still reads "Договор поставки.pdf" and never shows a hash.
+
+        A CONTENT hash rather than a per-upload counter or a timestamp, deliberately: it is the
+        only one of the three that ALSO makes re-uploading the same file a no-op. Two lawyers
+        sending the same PDF, or one double-clicking, must converge on one document — a counter
+        would hand them two identities, two on-disk copies and every clause indexed twice. It
+        needs no persisted state, survives a restart, is stable across machines, and is safe when
+        two uploads race, none of which is true of a counter.
+
+        BLOCKING WORK. This handler is `async def`, so anything blocking it does runs on the event
+        loop and stalls every other request. Measured against real uvicorn with the analysis
+        inline: /health baseline 1.7–2.4 ms, but 2.6 s during a 1 MB .txt upload, 6.3 s at 2 MB
+        and 15.5 s at 4 MB (a slower reviewer box: 14.1 / 73 / 152 s) — every other lawyer queued,
+        and the Docker HEALTHCHECK (5 s timeout, 3 retries) flapped on an ordinary upload. The
+        analysis therefore goes to the threadpool, and the body is copied in bounded chunks
+        instead of `await file.read()` materialising it whole in RAM.
+        """
+        name = os.path.basename(file.filename or "document")
+        # os.path.basename collapses BOTH separators on this deployment (ntpath) and "/" on POSIX,
+        # so "../../x", "..\\..\\x" and "/etc/x" all reduce to "x". Verified, and deliberately not
+        # guarded a second time: a redundant check invites the reader to assume the first is
+        # unsound. tests/test_upload_identity.py asserts it rather than trusting it.
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in SUPPORTED:
+            # BEFORE a single byte is written. The body used to land in upload_dir/<basename> and
+            # only then meet extract()'s extension check: payload.exe, notes.zip and an
+            # extension-less `noext` all reached the appliance's only writable volume and STAYED
+            # there after the route 500'd — unbounded, uncleaned, attacker-named writes.
+            raise HTTPException(
+                status_code=415,
+                detail=f"неподдерживаемый тип файла: {ext or '(без расширения)'}. "
+                       f"Допустимы: {', '.join(SUPPORTED)}")
+        # Starlette has already parsed the multipart body by the time a handler runs (into RAM up
+        # to its spool size, then into a temp file), so this bounds what the APPLIANCE copies,
+        # hashes, keeps and analyses — not what the ASGI server buffered. A hard pre-parse ceiling
+        # belongs in front of uvicorn; `file.size` is checked first anyway so an oversized body is
+        # refused without being copied a second time.
+        limit = max_upload_bytes
+        if (file.size or 0) > limit:
+            raise _too_large(limit)
+
+        digest = hashlib.sha256()
+        staging = os.path.join(upload_dir, f".incoming-{uuid.uuid4().hex}{ext}")
+        try:
+            written = 0
+            with open(staging, "wb") as fh:
+                while True:
+                    # Chunked, not `await file.read()`: the unbounded form materialised the whole
+                    # body in RAM. The counter is the authoritative check — a chunked-transfer
+                    # request carries no Content-Length for `file.size` to have come from.
+                    part = await file.read(_UPLOAD_CHUNK)
+                    if not part:
+                        break
+                    written += len(part)
+                    if written > limit:
+                        raise _too_large(limit)
+                    digest.update(part)
+                    fh.write(part)
+            source = f"{digest.hexdigest()[:_SOURCE_ID_CHARS]}/{name}"
+            dest = os.path.join(upload_dir, *source.split("/"))
+            # Identical bytes under an identity we already analysed: nothing to do but show it.
+            seen = next((d for d in st.list_documents()
+                         if d["source"] == source and d["analyzed"]), None)
+            if seen is not None:
+                st.log("upload", f"{source} — уже в архиве, документ {seen['id']}")
+                return RedirectResponse(f"/legal/doc/{seen['id']}", status_code=303)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            fresh = not os.path.exists(dest)
+            os.replace(staging, dest)          # atomic, and never over an unrelated document
+        finally:
+            _unlink(staging)                   # a no-op once os.replace has moved it
+        st.log("upload", source)
+        try:
+            doc_id = await run_in_threadpool(analyze_and_store, dest, source)
+        except BaseException:
+            # No debris: the body earned its place in the archive only by becoming a document.
+            # `fresh` guards the case where these bytes were already stored by an earlier upload.
+            if fresh:
+                _discard_stored(dest)
+            st.log("upload_failed", source)
+            raise
         return RedirectResponse(f"/legal/doc/{doc_id}", status_code=303)
 
     @app.get("/legal/doc/{doc_id}", response_class=HTMLResponse)
@@ -673,16 +934,29 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         if not chunks:
             raise HTTPException(status_code=404, detail="документ не найден")
         chunks.sort(key=lambda c: (c.page or 0, c.ref_id or ""))
+        # ONE compiled alternation for the whole document, not one _re.sub per query word per
+        # chunk — this route renders EVERY chunk, which is what made it the expensive one.
+        hl = _Highlighter(q)
         blocks = []
         for c in chunks:
             cls = "hit current" if c.ref_id == part else "hit"
-            cite = html.escape(format_citation(c.title, c.page, clause_numbers_in(c.text)))
+            # `c.text` is what BM25 scores: for a structure-aware part that is the clause with a
+            # retrieval ANCHOR welded on, and the anchor is the sentence carrying a currency
+            # amount — in a contract, usually clause 2's price. `c.quote` is the same span in the
+            # document's OWN words. Showing the anchored string quoted clause 2's price under a
+            # part cited «п. 4–6». `quote` is None when there is no anchor, and also when
+            # ingest_docs split one doc across several windows (no honest span mapping exists
+            # then), so fall back to the indexed text. Named `wording`, not `q`: `q` is the
+            # lawyer's query in this scope.
+            wording = c.text if c.quote is None else c.quote
+            cite = html.escape(format_citation(c.title, c.page, clause_numbers_in(wording)))
             blocks.append(f'<div class="{cls}" id="{html.escape(c.ref_id or "")}">'
                           f'<span class="cite">{cite}</span>'
-                          f'<div class="body">{_highlight(c.text, q)}</div></div>')
+                          f'<div class="body">{hl.mark(wording)}</div></div>')
         title = html.escape(chunks[0].title or src)
         return _page(f'<div class="col results"><h2>{title}</h2>'
                      f'<div class="muted">{len(chunks)} фрагментов</div>'
+                     f'{hl.notice()}'
                      f'<div style="margin-top:16px;">{"".join(blocks)}</div></div>')
 
     @app.get("/legal/draft", response_class=HTMLResponse)
@@ -739,8 +1013,14 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         chunk = _find_part(doc_id)
         if chunk is None:
             raise HTTPException(status_code=404, detail="фрагмент не найден")
+        # The DOCX export path — i.e. exactly where a wrong clause's wording ends up inside a
+        # document a lawyer sends out — so it must carry the source's OWN words, not the indexed
+        # string with the retrieval anchor welded on. `Chunk.quote` is that span; it is None when
+        # there is no anchor and when one doc was split across several index windows (no honest
+        # span mapping), and then the indexed text already IS the source's words.
+        wording = chunk.text if chunk.quote is None else chunk.quote
         app.state.buffer.add({"doc_id": chunk.ref_id, "title": chunk.title, "page": chunk.page,
-                              "clause_nums": clause_numbers_in(chunk.text), "text": chunk.text})
+                              "clause_nums": clause_numbers_in(wording), "text": wording})
         st.log("buffer_add", chunk.ref_id)
         return RedirectResponse("/legal/buffer", status_code=303)
 

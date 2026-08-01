@@ -53,6 +53,17 @@ def test_an_encoded_backslash_traversal_is_refused_by_our_guard():
     assert "RagConfig" not in r.text
 
 
+def test_a_null_byte_in_an_asset_name_is_a_404_like_every_other_bad_name():
+    """`Path.resolve()` raises ValueError("embedded null character") -- unhandled, that is an
+    HTTP 500 and a traceback in the appliance's log where every sibling case (a missing file, an
+    encoded backslash, `..`, an absolute path, a 300-char name) returns a quiet 404. Measured
+    2026-08-01 against real uvicorn: /assets/app.css%00.png and /assets/app%00.css both 500'd."""
+    c = _client()
+    for name in ("app.css%00.png", "app%00.css", "%00", "sub%00dir/app.css"):
+        r = c.get("/assets/" + name)
+        assert r.status_code == 404, f"/assets/{name} returned {r.status_code}, not 404"
+
+
 def test_no_page_reaches_outside_the_contour():
     """`/` shares _CSS with most pages, but /legal/doc/{id} renders through report.py's own inline
     stylesheet and would not be caught by scanning the home page alone."""
