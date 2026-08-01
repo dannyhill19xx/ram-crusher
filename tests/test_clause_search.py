@@ -39,11 +39,28 @@ def test_a_real_clause_after_a_price_is_still_found():
     assert clause_numbers_in("Цена 100.50. Клиент согласен. 2. Сроки поставки.") == ["2"]
 
 
-def test_a_clause_after_a_same_line_colon_is_missed_by_design():
-    """Known and accepted: the boundary rule is "starts a sentence", and a colon does not end one.
-    Widening it to accept colons would re-admit the price defect in another shape ("Итого: 100.50.
-    Далее"). Unreachable in practice — see the pipeline test below."""
-    assert clause_numbers_in("Стороны договорились: 1. Товар. 2. Оплата.") == ["2"]
+def test_a_clause_that_does_not_start_a_sentence_is_still_found():
+    """Was `test_a_clause_after_a_same_line_colon_is_missed_by_design`, asserting ["2"].
+
+    That limitation was accepted on the grounds that widening the rule would re-admit the price
+    defect in another shape ("Итого: 100.50. Далее"). It no longer holds: the sentence-boundary
+    guard now applies to the SUB-NUMBERED form only, and a price mid-sentence always has a
+    fractional part, so both shapes can be told apart. Keeping the old behaviour was not free —
+    the SAME rule dropped clause 1 of every document whose heading line has no trailing period,
+    which is what a real extracted PDF looks like (tests/test_citation_truth.py).
+    """
+    assert clause_numbers_in("Стороны договорились: 1. Товар. 2. Оплата.") == ["1", "2"]
+    assert clause_numbers_in("Итого: 100.50. Далее следует расчёт.") == []
+
+
+def test_a_three_digit_integer_ending_a_sentence_reads_as_a_clause():
+    """The accepted residue of the widening, pinned so it is a decision and not a surprise: a bare
+    1-3 digit number immediately followed by ". " mid-sentence cannot be told from a clause opener
+    without parsing Russian. A four-digit amount is safe (the pattern caps at three digits and
+    refuses to start inside a number), and amounts in these documents carry a unit ("250000
+    рублей"), so the shape below is rare — unlike the heading shape it buys, which is universal."""
+    assert clause_numbers_in("Начислено 100. Далее расчёт.") == ["100"]
+    assert clause_numbers_in("Начислено 5000. Далее расчёт.") == []
 
 
 def test_every_clause_is_found_in_the_parts_the_splitter_actually_produces():

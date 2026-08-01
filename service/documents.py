@@ -14,10 +14,10 @@ Page semantics (honest):
 import os
 from typing import Callable, List, Optional
 
-from service.structure import structure_split
+from service.structure import structure_split_pairs
 
 Page = dict   # {"page": int, "text": str, "approx": bool}
-Doc = dict    # {kind, ref_id, domain_id, title, text, source, page, approx}
+Doc = dict    # {kind, ref_id, domain_id, title, text, source, page, approx, quote?}
 
 PSEUDO_PAGE_CHARS = 3000
 
@@ -99,20 +99,30 @@ def pages_to_docs(pages: List[Page], source: str, domain: str = "", kind: str = 
     at slightly fewer context tokens (service/structure.py has the table). Falls back to the
     character window for any page that is short or not numbered, so unstructured documents are
     unaffected.
+
+    A structure-aware doc also carries `quote`: the same part WITHOUT the anchor. `text` is the
+    string to index and score; `quote` is the string to show and export, because the anchor's
+    identifying sentence is itself one of the document's clauses and quoting it under another
+    clause's citation misattributes wording that a lawyer will paste into a real contract. Docs
+    produced by the character-window fallback have no anchor and therefore no `quote` key at all —
+    their `text` already is the source's words, and their dict shape is unchanged.
     """
     docs: List[Doc] = []
     title = os.path.basename(source) or source
     for pg in pages:
-        chunks = None
+        pairs = None
         if structure_aware:
-            chunks = structure_split(pg.get("text", ""), title=title)
-        if chunks is None:
-            chunks = _chunk(pg.get("text", ""), chunk_chars, overlap)
-        for ci, piece in enumerate(chunks):
-            ref = f"{source}#p{pg['page']}" + (f".{ci + 1}" if len(chunks) > 1 else "")
-            docs.append({"kind": kind, "ref_id": ref, "domain_id": str(domain),
-                         "title": title, "text": piece, "source": source,
-                         "page": pg["page"], "approx": bool(pg.get("approx", False))})
+            pairs = structure_split_pairs(pg.get("text", ""), title=title)
+        if pairs is None:
+            pairs = [(piece, None) for piece in _chunk(pg.get("text", ""), chunk_chars, overlap)]
+        for ci, (piece, quote) in enumerate(pairs):
+            ref = f"{source}#p{pg['page']}" + (f".{ci + 1}" if len(pairs) > 1 else "")
+            doc: Doc = {"kind": kind, "ref_id": ref, "domain_id": str(domain),
+                        "title": title, "text": piece, "source": source,
+                        "page": pg["page"], "approx": bool(pg.get("approx", False))}
+            if quote is not None:
+                doc["quote"] = quote
+            docs.append(doc)
     return docs
 
 

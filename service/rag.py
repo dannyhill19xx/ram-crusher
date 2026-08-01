@@ -239,6 +239,14 @@ def search_clauses(store: ContextStore, query, k=10, kinds=(), domain=()):
     over-fetch multiple like the old `k*3` would silently return fewer than `k` whenever `kinds`/
     `domain` is narrow enough to drop most of a smaller window, and the caller has no way to tell
     "no more matches exist" from "the window was too small".
+
+    `text` and `clause_nums` describe the QUOTATION, not the indexed string. Retrieval may score a
+    chunk whose text was augmented to make it findable (Chunk.quote holds the source's own words
+    for that span; see ramcrusher/store.py). Scoring reads `chunk.text` as it always has, but a hit
+    is read by a human and pasted into a document, so both the wording returned and the clause
+    numbers derived from it come from `chunk.quote` when the two differ. Deriving `clause_nums`
+    from the augmented text instead put a citation on screen that named neither the clause the
+    reader could see first nor, in one shipped case, any clause the body actually showed.
     """
     kind_set, domain_set = set(kinds or ()), set(domain or ())
     out = []
@@ -249,13 +257,14 @@ def search_clauses(store: ContextStore, query, k=10, kinds=(), domain=()):
             continue
         if domain_set and chunk.domain_id not in domain_set:
             continue
+        quote = chunk.text if chunk.quote is None else chunk.quote
         out.append({
             "doc_id": chunk.ref_id,
             "title": chunk.title or chunk.source,
             "kind": chunk.kind,
             "page": chunk.page,
-            "clause_nums": clause_numbers_in(chunk.text),
-            "text": chunk.text,
+            "clause_nums": clause_numbers_in(quote),
+            "text": quote,
             "score": float(score),
         })
         if len(out) >= k:
