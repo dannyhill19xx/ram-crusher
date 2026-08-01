@@ -1,6 +1,7 @@
 """Following a citation. The result list shows a part; clicking it must land on that part inside
 the whole document, with the surrounding clauses readable."""
 import re
+from urllib.parse import unquote
 
 from fastapi.testclient import TestClient
 
@@ -68,6 +69,43 @@ def test_the_rendered_open_button_lands_on_the_marked_current_part():
     assert re.search(r'class="hit current"[^>]*id="z1\.pdf#p2\.2"', doc_html), (
         "the part the citation pointed to was not marked current -- "
         f"requested href was {href!r}")
+
+
+# --- Defect A2: the query params place the part, but nothing tells the BROWSER where to scroll ---
+#
+# `part=` is what the SERVER reads to decide which block gets class="hit current" -- that alone
+# says nothing to the browser about where on the (potentially 300-part, 99 KB) page to land. Only
+# a URL FRAGMENT (the piece after the first "#") makes a browser jump/scroll to an element. This
+# test is a real end-to-end check: it does not compare the href against a literal string, it
+# extracts the fragment from the RENDERED href, percent-decodes it per the HTML spec's "the
+# indicated part of the document" algorithm (which matches an element id against the fragment
+# BOTH raw and percent-decoded), and confirms that decoded value is an id actually present in the
+# document page's rendered HTML.
+def test_the_rendered_open_link_carries_a_fragment_that_resolves_to_the_cited_parts_id():
+    search_html = _client().get("/?q=45000000").text
+    m = re.search(r'<a href="([^"]*/legal/doc\?[^"]*)"', search_html)
+    assert m, "no 'Открыть' link found on the search results page"
+    href = m.group(1).replace("&amp;", "&")  # href is HTML-attribute-escaped, not itself a URL
+    assert "#" in href, "the href has no fragment at all -- nothing tells the browser where to scroll"
+    fragment = href.split("#", 1)[1]          # a URL fragment is everything after the FIRST "#"
+    decoded = unquote(fragment)
+    doc_html = _client().get(href).text
+    assert f'id="{decoded}"' in doc_html, (
+        f"fragment {fragment!r} percent-decodes to {decoded!r}, which matches no element id in "
+        f"the rendered document page")
+
+
+def test_requesting_the_href_with_its_fragment_stripped_still_returns_the_current_part():
+    """A real HTTP request never carries the fragment (it's resolved client-side only) -- TestClient
+    models that correctly and drops it before the request reaches the server. The page must still
+    resolve via `part=` alone and return 200 with the part marked current; the fragment is pure
+    belt-and-braces for the browser's scroll, not something the server can depend on receiving."""
+    search_html = _client().get("/?q=45000000").text
+    m = re.search(r'<a href="([^"]*/legal/doc\?[^"]*)"', search_html)
+    href = m.group(1).replace("&amp;", "&")
+    r = _client().get(href)
+    assert r.status_code == 200
+    assert re.search(r'class="hit current"[^>]*id="z1\.pdf#p2\.2"', r.text)
 
 
 # --- Defect B: a chunk with no ref_id has no identity and must not merge documents together ------

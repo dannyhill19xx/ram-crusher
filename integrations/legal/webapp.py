@@ -68,10 +68,20 @@ def _render_hit(hit, query):
     # percent-encodes each value BEFORE it goes into the URL; html.escape() then escapes the
     # resulting href for safe placement inside the `href="..."` attribute (a separate, unrelated
     # escaping step -- HTML-attribute safety, not URL safety).
+    #
+    # The query string alone only tells the SERVER which part to mark `current`; it does nothing
+    # for the BROWSER, which only jumps/scrolls on a URL FRAGMENT (the part after the first "#").
+    # /legal/doc renders each part's element with id="{ref_id}" verbatim (e.g. id="z1.pdf#p2.2"),
+    # so the fragment must decode back to exactly that id. Per the HTML spec's "the indicated part
+    # of the document" algorithm, an id is matched against the fragment both raw and
+    # percent-decoded -- so an encoded fragment "#z1.pdf%23p2.2" resolves to id="z1.pdf#p2.2" in
+    # every major engine, even though the id itself contains a literal "#". quote() percent-encodes
+    # doc_id the same way it already does for `part=`, so the fragment and the query param agree.
     if doc_id:
         href = html.escape(
             f"/legal/doc?src={quote(doc_id.split('#')[0], safe='')}"
-            f"&part={quote(doc_id, safe='')}&q={quote(query or '', safe='')}")
+            f"&part={quote(doc_id, safe='')}&q={quote(query or '', safe='')}"
+            f"#{quote(doc_id, safe='')}")
         open_btn = f'<a href="{href}"><button type="button">Открыть</button></a>'
     else:
         open_btn = '<button type="button" disabled>Открыть</button>'
