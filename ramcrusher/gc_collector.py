@@ -114,6 +114,18 @@ class GenerationalKVCollector:
     def observe(self, query, k, scale=1.0, pin=None):
         if self.npages == 0:
             raise RuntimeError("observe() before any append_page/append_tokens")
+        # WASTE working-set rule (backlog #11, spike/gc_working_set_sweep.py 2026-08-01):
+        # a step needs (sink + young + k) pages resident simultaneously. Below that the
+        # post-recall invariant `len(_res) <= budget` fires with a cryptic message; above
+        # it, hit rate rises smoothly with headroom. Fail loud with the diagnosis instead.
+        ws = self.sink_pages + self.young_pages + max(1, int(k))
+        if self.budget < ws:
+            raise ValueError(
+                f"ram_budget_pages ({self.budget}) < working set "
+                f"(sink+young+k = {self.sink_pages}+{self.young_pages}+{k} = {ws}); "
+                f"the collector cannot hold one step's residents at once. "
+                f"Raise the budget, lower k, or reduce sink/young."
+            )
         self.step += 1
         q = np.ascontiguousarray(query, _F32).reshape(-1) * _F32(scale)
         if pin is not None:
