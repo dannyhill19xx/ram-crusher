@@ -143,14 +143,18 @@ def test_engine_default_labels_context_without_naming_anyone():
 
 # --------------------------------------------------------------------- delivery surface
 
-LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack"}
+LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack", "search_clauses"}
 
 
 def test_the_legal_app_uses_a_small_frozen_engine_api():
     """The delivery contract. A compiled/withheld engine is only practical if the app depends on a
-    handful of documented symbols; measured on 2026-07-31 it was exactly these four plus the
-    legal-only modules that belong in the app itself. If this set grows, the boundary is eroding
-    and shipping the engine as an opaque artifact gets harder — update deliberately, not by drift."""
+    handful of documented symbols; measured on 2026-07-31 it was exactly four plus the legal-only
+    modules that belong in the app itself. `search_clauses` joined deliberately on 2026-08-01 (spec
+    §5, docs/superpowers/specs/2026-08-01-legal-precedent-search-design.md): the search-first home
+    screen needs the part-level hits `retrieve_and_pack` does not expose (it packs prompt text under
+    a budget; a human reading results needs doc_id/page/clause_nums, unpacked). If this set grows
+    again, the boundary is eroding and shipping the engine as an opaque artifact gets harder —
+    update deliberately, not by drift."""
     legal = REPO / "integrations" / "legal"
     if not legal.exists():
         pytest.skip("legal app not present")
