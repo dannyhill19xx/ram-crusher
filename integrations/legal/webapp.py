@@ -14,9 +14,10 @@ Endpoints:
 """
 import html
 import os
+from pathlib import Path
 
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from service.rag import build_index, retrieve_and_pack
 from service.review import review_document
@@ -28,21 +29,8 @@ from integrations.legal.pipeline import analyze_document
 from integrations.legal.report import render_report
 from integrations.legal.store import LegalStore
 
-_CSS = """<style>
-:root{--navy:#14243f;--slate:#5c6b7f;--gold:#b0894f;--mist:#f5f7fa;--line:#e3e8ef;}
-*{box-sizing:border-box;} body{font-family:"Segoe UI",Arial,sans-serif;color:#1f2833;margin:0;background:#eef1f5;}
-.wrap{max-width:1100px;margin:0 auto;padding:0 0 40px;}
-.top{background:linear-gradient(135deg,#14243f,#0c1626);color:#fff;padding:22px 34px;}
-.top h1{font-family:Georgia,serif;font-size:23px;} .top .s{color:#9fb0c6;font-size:13px;margin-top:4px;}
-.card{background:#fff;margin:22px 34px;padding:22px 26px;border-radius:10px;box-shadow:0 2px 12px rgba(20,36,63,.06);}
-h2{font-family:Georgia,serif;color:var(--navy);font-size:17px;margin:0 0 12px;}
-input,button{font:inherit;} input[type=text]{width:70%;padding:9px 12px;border:1px solid var(--line);border-radius:6px;}
-input[type=file]{padding:8px 0;} button{background:var(--navy);color:#fff;border:0;border-radius:6px;padding:9px 18px;cursor:pointer;}
-button:hover{background:#1d3357;} table{border-collapse:collapse;width:100%;font-size:14px;} td,th{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);}
-th{color:var(--slate);font-family:Georgia,serif;} a{color:#1d3357;} .muted{color:var(--slate);font-size:13px;}
-.hit{border-left:3px solid var(--gold);padding:8px 12px;margin:8px 0;background:var(--mist);border-radius:0 6px 6px 0;}
-.hit .src{color:var(--slate);font-size:12px;} .pill{background:#eef1f5;color:var(--slate);border-radius:4px;padding:1px 7px;font-size:12px;}
-</style>"""
+_ASSETS = Path(__file__).parent / "assets"
+_CSS = '<link rel="stylesheet" href="/assets/app.css">'
 
 
 def _page(body: str) -> str:
@@ -169,6 +157,15 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     @app.get("/health")
     def health():
         return {"status": "ok", "documents": len(st.list_documents()), "chunks": len(idx)}
+
+    @app.get("/assets/{name}")
+    def asset(name: str):
+        # Served from disk rather than a CDN: the appliance runs air-gapped, and an outbound
+        # request from the customer's contour is incompatible with attorney-client privilege.
+        path = (_ASSETS / name).resolve()
+        if _ASSETS.resolve() not in path.parents or not path.is_file():
+            raise HTTPException(status_code=404, detail="not found")
+        return FileResponse(path, media_type="text/css" if name.endswith(".css") else None)
 
     @app.get("/", response_class=HTMLResponse)
     def home():
