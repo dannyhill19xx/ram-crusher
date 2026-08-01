@@ -24,3 +24,9 @@ vendor/
 logs/
 bench/results/*.json
 !bench/results/baseline.json
+
+# Secrets: never commit. integrations/.env carried a live Stitch API key into f6de002.
+.env
+*.env
+!*.env.example
+.pytest_full.xml
