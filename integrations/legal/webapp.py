@@ -18,8 +18,9 @@ import html
 import os
 import re as _re
 from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
 from service.rag import build_index, retrieve_and_pack, search_clauses
@@ -62,6 +63,37 @@ def _render_hit(hit, query):
             f'<div class="body">{_highlight(hit["text"], query)}</div>'
             f'<div class="acts"><button>Открыть</button><button>Скопировать</button>'
             f'<button>Вставить в проект</button></div></div>')
+
+
+# Measured 2026-08-01: 10 near-duplicate supply contracts (same template, differing only in the
+# lot number and price digits -- a realistic holding archive) scored an IDENTICAL 0.5343 against a
+# 10-word query. `ContextStore.retrieve_scored` sorts stably, so ties keep insertion order; a
+# fixed hits[:3]/hits[3:] split then drew "Ниже — менее точные совпадения" between two hits with
+# EQUAL relevance -- a drop that provably did not exist. 25% is picked to require a real, visually
+# obvious cliff (a genuine cliff measured on a mixed-relevance fixture was ~98%) while still firing
+# on more modest but real gaps; ties and near-ties -- the common case for near-duplicate templates
+# -- fall far under it and render as one flat list instead.
+RELEVANCE_GAP = 0.25
+
+
+def _relevance_cut(hits):
+    """Index at which to draw the "less exact matches" divider, or None for one flat list.
+
+    Finds the single largest relative drop between consecutive (already-sorted) hits and cuts
+    there ONLY if it clears RELEVANCE_GAP -- a smaller drop, including a tie, is not a cliff, just
+    noise in an otherwise flat ranking and must not be presented as one. Looping i over
+    1..len(hits)-1 keeps the cut index in a sane range: both the "exact" side (hits[:i]) and the
+    "less exact" side (hits[i:]) always end up non-empty.
+    """
+    best_i, best_drop = None, 0.0
+    for i in range(1, len(hits)):
+        prev = hits[i - 1]["score"]
+        # Guard division by zero: search_clauses already drops score<=0, but don't rely on that
+        # silently holding forever -- treat a non-positive predecessor score as no drop at all.
+        drop = (prev - hits[i]["score"]) / prev if prev > 0 else 0.0
+        if drop > best_drop:
+            best_i, best_drop = i, drop
+    return best_i if best_drop >= RELEVANCE_GAP else None
 
 
 _SUPPORTED = (".pdf", ".docx", ".txt", ".md")
@@ -220,24 +252,41 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         return _page(body)
 
     @app.get("/", response_class=HTMLResponse)
-    def home(q: str = ""):
+    def home(q: str = "", kind: list[str] = Query(default=[])):
         store = app.state.index
         total = len(getattr(store, "chunks", []))
-        hits = search_clauses(store, q, k=10) if q and total else []
+        # kinds=() means "no filter" to search_clauses (an empty set never narrows), which is
+        # exactly "user checked nothing" -> unfiltered search. FastAPI repeats `kind` once per
+        # checked box, so a multi-select is a UNION of kinds, not an intersection.
+        kinds = tuple(kind)
+        hits = search_clauses(store, q, k=10, kinds=kinds) if q and total else []
         if not total:
             body = ('<div class="empty"><h2>Архив пуст</h2>'
                     '<div class="drop">Перетащите папку с архивом документов<br>'
                     '<span class="muted">поиск заработает после индексации</span></div></div>')
         elif q and not hits:
-            body = ('<div class="empty"><h2>Ничего не найдено</h2>'
-                    '<div class="muted">Уточните запрос или снимите фильтры.</div></div>')
+            if kind:
+                # A filter that silently returns nothing looks identical to "the archive has
+                # nothing" unless the page says the filter may be the cause and offers a way
+                # back to the same query with no filters.
+                back = html.escape(f"/?q={quote(q)}")
+                body = (f'<div class="empty"><h2>Ничего не найдено</h2>'
+                        f'<div class="muted">Возможно, дело в выбранных фильтрах по типу '
+                        f'документа. <a href="{back}">Искать без фильтров →</a></div></div>')
+            else:
+                body = ('<div class="empty"><h2>Ничего не найдено</h2>'
+                        '<div class="muted">Уточните запрос или снимите фильтры.</div></div>')
         else:
-            exact = "".join(_render_hit(h, q) for h in hits[:3])
-            rest = "".join(_render_hit(h, q) for h in hits[3:])
-            body = exact + ('<div class="sep">Ниже — менее точные совпадения</div>' + rest
-                            if rest else "")
+            cut = _relevance_cut(hits)
+            if cut is None:
+                body = "".join(_render_hit(h, q) for h in hits)
+            else:
+                exact = "".join(_render_hit(h, q) for h in hits[:cut])
+                rest = "".join(_render_hit(h, q) for h in hits[cut:])
+                body = exact + '<div class="sep">Ниже — менее точные совпадения</div>' + rest
         filters = "".join(
-            f'<label><input type="checkbox" name="kind" value="{k}"> {html.escape(v)}</label><br>'
+            f'<label><input type="checkbox" name="kind" value="{k}"'
+            f'{" checked" if k in kind else ""}> {html.escape(v)}</label><br>'
             for k, v in DOC_TYPES.items())
         return _page(f'''
           <div class="layout">
