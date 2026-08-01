@@ -105,11 +105,13 @@ def test_preload_seeds_document_report_and_search(tmp_path):
 
 
 def test_folder_intake_scans_new_only(tmp_path):
+    # Startup intake now INDEXES for search instead of running a full model analysis per document
+    # (see webapp.scan_folder and tests/test_archive_seed.py); the counting contract is unchanged.
     folder = tmp_path / "intake"; folder.mkdir()
     (folder / "a.txt").write_text(_CONTRACT, encoding="utf-8")
     (folder / "b.txt").write_text(_CONTRACT, encoding="utf-8")
     app = create_legal_app(_fake, store=LegalStore(str(tmp_path / "l.db")),
                            upload_dir=str(tmp_path / "up"))
-    assert scan_folder(app, str(folder)) == 2         # both analyzed
-    assert scan_folder(app, str(folder)) == 0         # already known -> skipped
+    assert scan_folder(app, str(folder)) == 2         # both indexed
+    assert scan_folder(app, str(folder)) == 0         # unchanged -> skipped
     assert len(app.state.store.list_documents()) == 2

@@ -3,17 +3,18 @@ local: model weights, index, SQLite store, uploaded/intake documents. Env:
   LEGAL_MODEL / LEGAL_MODEL_PATH   model key + GGUF path (default shippable Apache-2.0 7B)
   LEGAL_N_CTX (4096) / RAG_THREADS (4)
   LEGAL_DB (/data/legal.db) / LEGAL_UPLOAD_DIR (/data/uploads)
-  LEGAL_INTAKE_DIR                 optional watched folder / mounted share scanned at startup
+  LEGAL_INTAKE_DIR                 archive folder / mounted share: seeded at startup AND the only
+                                   path POST /legal/seed is allowed to read (it comes from a form)
   RAG_HYBRID (1)                   use dense+BM25 hybrid search if the embedder is available
+  RAG_DENSE_ABSTAIN_FLOOR          override the appliance's "nothing matched" floor (0 = never)
 """
 import os
 
 from service.config import RagConfig
 from service.llm import make_stream_fn
-from service.rag import build_index
 from integrations.legal.auth import parse_users
 from integrations.legal.store import LegalStore
-from integrations.legal.webapp import create_legal_app, scan_folder
+from integrations.legal.webapp import create_legal_app, resolve_abstain_floor, scan_folder
 
 
 def _try(factory, label):
@@ -36,11 +37,20 @@ _embed_fns = _embed if _embed else None
 
 _stream = make_stream_fn(cfg=_cfg)
 _store = LegalStore(os.getenv("LEGAL_DB", "/data/legal.db"))
-_index = build_index([], embed_fns=_embed_fns, dense_weight=_cfg.dense_weight)
+_intake = os.getenv("LEGAL_INTAKE_DIR", "")
 
-app = create_legal_app(_stream, store=_store, index=_index,
+# The index is built by the factory, not here. This file used to build its own and pass it in --
+# and left out `dense_abstain_floor`, which service/app.py passes in all three of its build_index
+# calls. Under the shipped RAG_HYBRID=1 with the embedder present, RRF gives every chunk a positive
+# score, so search_clauses' `score <= 0` drop never fired and the appliance answered every query,
+# including nonsense -- with ТКП §7 measuring exactly that refusal rate as a pilot criterion. Two
+# construction sites for one index is how the second one gets forgotten; now there is one.
+app = create_legal_app(_stream, store=_store,
                        upload_dir=os.getenv("LEGAL_UPLOAD_DIR", "/data/uploads"),
                        embed_fns=_embed_fns,
+                       dense_weight=_cfg.dense_weight,
+                       dense_abstain_floor=resolve_abstain_floor(_cfg.dense_abstain_floor),
+                       intake_root=_intake,
                        # LEGAL_USERS='alice:pw:lawyer,bob:pw:viewer' (roles) OR LEGAL_PASSWORD (single);
                        # unset = open (demo).
                        users=parse_users(os.getenv("LEGAL_USERS")) or None,
@@ -51,8 +61,10 @@ app = create_legal_app(_stream, store=_store, index=_index,
 for _ in _stream("Разогрев модели.", "", "Разогрев.", 4):
     pass
 
-# optional watched-folder / SMB-share intake at startup
-_intake = os.getenv("LEGAL_INTAKE_DIR", "")
+# Archive intake at startup: index for SEARCH only (recursive, incremental by (mtime,size)).
+# No per-document model analysis -- that used to make boot take hours on a few hundred documents
+# and now runs on demand from the document list. The same seed is reachable at POST /legal/seed,
+# so an operator who drops new files into the share does not have to restart the appliance.
 if _intake:
     n = scan_folder(app, _intake)
-    print(f"[legal] intake scan of {_intake}: {n} new document(s) analyzed", flush=True)
+    print(f"[legal] intake seed of {_intake}: {n} document(s) indexed for search", flush=True)

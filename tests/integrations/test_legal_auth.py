@@ -62,3 +62,77 @@ def test_viewer_role_cannot_write_lawyer_can(tmp_path):
 
 def test_no_users_means_open(tmp_path):
     assert _client(tmp_path).get("/").status_code == 200
+
+
+# --- Defect 4: every mutating route must be gated, not a hand-maintained tuple of two ------------
+
+def _viewer(tmp_path, **kw):
+    users = {"viewer1": ("pw", "viewer"), "lawyer1": ("pw", "lawyer")}
+    app = create_legal_app(_fake, store=LegalStore(str(tmp_path / "l.db")),
+                           upload_dir=str(tmp_path / "up"), users=users, **kw)
+    c = TestClient(app)
+    c.post("/login", data={"username": "viewer1", "password": "pw"})
+    return app, c
+
+
+def _mutating_paths(app):
+    """Every POST/PUT/PATCH/DELETE route the app declares, except the login form itself."""
+    out = []
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        if methods - {"GET", "HEAD", "OPTIONS"} and route.path != "/login":
+            out.append((sorted(methods - {"GET", "HEAD", "OPTIONS"})[0], route.path))
+    return sorted(out, key=lambda p: p[1])
+
+
+def test_every_mutating_route_is_closed_to_a_viewer(tmp_path):
+    """The list of write paths was `("/legal/analyze", "/legal/draft")` — an exact-membership tuple
+    that three routes added later (`/legal/buffer/add`, `/legal/buffer/remove`,
+    `/legal/buffer/clear`) were never added to, so a documented read-only `viewer` could add to,
+    remove from and WIPE the shared team draft buffer. Enumerating the router instead of restating
+    the list is the only version of this test that cannot be missed the next time a route lands."""
+    app, c = _viewer(tmp_path, intake_root=str(tmp_path / "archive"))
+    checked = []
+    for method, path in _mutating_paths(app):
+        url = path.replace("{doc_id}", "1")
+        r = c.request(method, url, data={"doc_id": "x", "folder": str(tmp_path)},
+                      follow_redirects=False)
+        assert r.status_code == 403, f"{method} {path} is open to a viewer ({r.status_code})"
+        checked.append(path)
+    # the three routes the tuple missed must actually be among the ones just proven closed
+    for missed in ("/legal/buffer/add", "/legal/buffer/remove", "/legal/buffer/clear"):
+        assert missed in checked
+    assert "/legal/seed" in checked, "the new archive-seeding route must be gated too"
+
+
+def test_a_viewer_cannot_wipe_the_shared_draft_buffer(tmp_path):
+    """Named explicitly because it is the worst of the three: the buffer is shared by the whole
+    team, so one read-only account could destroy another lawyer's collected formulations."""
+    app, c = _viewer(tmp_path)
+    app.state.buffer.add({"doc_id": "d#p1", "title": "t", "page": 1, "clause_nums": [],
+                          "text": "формулировка"})
+    assert c.post("/legal/buffer/clear", follow_redirects=False).status_code == 403
+    assert app.state.buffer.count() == 1
+
+
+def test_a_writer_may_still_use_every_mutating_route(tmp_path):
+    """A gate that refuses everyone is not access control."""
+    app, c = _viewer(tmp_path, intake_root=str(tmp_path / "archive"))
+    (tmp_path / "archive").mkdir()
+    c.post("/login", data={"username": "lawyer1", "password": "pw"})
+    for method, path in _mutating_paths(app):
+        url = path.replace("{doc_id}", "1")
+        r = c.request(method, url, data={"doc_id": "x", "folder": str(tmp_path / "archive")},
+                      follow_redirects=False)
+        assert r.status_code != 403, f"{method} {path} refuses a lawyer"
+
+
+def test_read_routes_stay_open_to_a_viewer(tmp_path):
+    """Gating by prefix (`/legal/buffer/`) would have caught the buffer writes and also swallowed
+    `GET /legal/buffer/export`, a read. Gating by METHOD keeps reads open."""
+    app, c = _viewer(tmp_path, intake_root=str(tmp_path / "archive"))
+    app.state.buffer.add({"doc_id": "d#p1", "title": "t", "page": 1, "clause_nums": [],
+                          "text": "формулировка"})
+    for path in ("/", "/legal/documents", "/legal/buffer", "/legal/buffer/export",
+                 "/legal/draft", "/legal/search?q=договор", "/legal/seed"):
+        assert c.get(path).status_code == 200, f"{path} is closed to a viewer"

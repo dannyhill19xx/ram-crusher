@@ -40,9 +40,14 @@ def test_each_hit_offers_the_three_actions():
 
 
 def test_empty_archive_shows_the_seeding_call_to_action_not_a_blank_page():
-    """The pilot starts with nothing indexed; an empty screen would read as a broken product."""
+    """The pilot starts with nothing indexed; an empty screen would read as a broken product.
+
+    The call to action used to read "Перетащите папку с архивом документов" — a drag-and-drop that
+    was never implemented, over a bulk seeder (integrations/legal/bulk.py) that had no route at
+    all. It now names the loading it can actually perform and links to it."""
     html = _client(docs=[]).get("/").text
-    assert "Перетащите папку" in html
+    assert "Загрузить папку с архивом" in html
+    assert "/legal/seed" in html
 
 
 def test_a_query_with_no_matches_says_so_plainly():
