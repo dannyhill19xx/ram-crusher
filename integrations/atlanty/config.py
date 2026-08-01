@@ -6,6 +6,12 @@ import re
 
 from service.tenant import IntentRule
 
+# Labels the retrieved context inside the system turn. The engine's default is the neutral
+# "Контекст:" -- this club wording used to be hardcoded in service/llm.py, which meant every OTHER
+# tenant's prompt (the legal appliance included) told the model its evidence came from a social
+# club's database. Customer vocabulary belongs in the customer's config; the engine ships to all.
+CONTEXT_LEAD = "Контекст из базы клуба:"
+
 SYSTEM_PROMPT = (
     "Ты — Atlanty GPT, комьюнити-менеджер бизнес-клуба «Атланты». "
     "Отвечай СТРОГО на русском языке, кратко (1–3 предложения), простым текстом. "
