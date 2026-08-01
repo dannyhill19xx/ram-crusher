@@ -51,3 +51,33 @@ def test_count_is_exposed_for_the_ui_badge():
     assert b.count() == 0
     b.add(_hit())
     assert b.count() == 1
+
+
+def test_re_adding_a_part_brings_the_corrected_text():
+    """After a re-index the same doc_id may carry corrected wording. Keeping the stale copy would
+    leave the draft asserting text the cited source no longer contains — a false citation."""
+    b = FormulationBuffer()
+    b.add(_hit(doc_id="a", text="с опечаткой"))
+    b.add(_hit(doc_id="a", text="исправленный текст"))
+    assert b.count() == 1
+    assert b.items()[0]["text"] == "исправленный текст"
+
+
+def test_re_adding_keeps_the_original_position():
+    b = FormulationBuffer()
+    b.add(_hit(doc_id="a", text="первый"))
+    b.add(_hit(doc_id="b", text="второй"))
+    b.add(_hit(doc_id="a", text="первый исправленный"))
+    assert [i["doc_id"] for i in b.items()] == ["a", "b"]
+
+
+def test_a_formulation_without_identity_or_text_is_refused():
+    """Two parts with doc_id=None collapsed into one entry and the second vanished from the draft;
+    a missing `text` crashed later inside assemble(). Both now fail where they enter."""
+    import pytest
+    b = FormulationBuffer()
+    with pytest.raises(ValueError):
+        b.add({"doc_id": None, "text": "текст"})
+    with pytest.raises(ValueError):
+        b.add({"doc_id": "a", "text": "   "})
+    assert b.count() == 0
