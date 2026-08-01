@@ -137,6 +137,13 @@ def structure_split(text, title=None, max_words=MAX_WORDS, min_words=MIN_WORDS,
     out = []
     for p in merged:
         already = bool(probe) and probe in p.lower()
-        prefix = head if already else " ".join(x for x in (head and f"{head}.", ident) if x)
+        # The trailing "." on the bare head is load-bearing, not cosmetic: a continuation-page
+        # part starts directly at a clause ("1. Предметом..."), and _CLAUSE_CITE only recognizes
+        # a clause number that STARTS A SENTENCE. "scan_002.pdf 1. Предметом" has no sentence
+        # boundary before "1." (a word followed by a space), so clause 1 silently vanished from
+        # the citation while still being visibly the first line of the part on screen -- the worst
+        # failure mode in a product whose pitch is verbatim citation. "scan_002.pdf. 1. Предметом"
+        # gives clause 1 a real sentence boundary to start from, exactly like every other anchor.
+        prefix = f"{head}." if already else " ".join(x for x in (head and f"{head}.", ident) if x)
         out.append(f"{prefix} {p}".strip() if prefix else p)
     return out

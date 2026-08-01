@@ -56,6 +56,26 @@ def test_every_clause_is_found_in_the_parts_the_splitter_actually_produces():
         ["1", "2", "3", "4"], ["5", "6", "7", "8", "9"], ["10", "11", "12", "13", "14"]]
 
 
+def test_a_part_whose_text_starts_at_clause_one_cites_clause_one():
+    """Regression: an anchored part reads 'scan_002.pdf 1. Предметом...'. Without a terminator
+    after the anchor, clause 1 does not start a sentence and vanished from the citation — the body
+    showed clause 1 while the citation said «п. 2-4». Realistic input: any continuation page of a
+    multi-page scan begins directly with a clause."""
+    from service.structure import structure_split
+    t = ("1. Предметом договора является поставка товара партиями по заявкам покупателя. "
+         "2. Стоимость работ составляет 250000 рублей с учётом всех налогов и сборов. "
+         "3. Оплата производится в течение пяти банковских дней после подписания акта. "
+         "4. Неустойка за просрочку составляет ноль целых пятнадцать сотых процента. "
+         "5. Споры рассматриваются в арбитражном суде города Москвы по месту нахождения. "
+         # 20 reps (not the originally-sketched 12): the clause text alone is 54 words, and
+         # structure_split requires >= MIN_WORDS(150) before it will split at all -- at 12 reps
+         # (114 words total) the function returns None before ever reaching the anchor logic
+         # under test, and parts[0] below would raise instead of demonstrating the regression.
+         + "Стороны подтверждают наличие необходимой правоспособности. " * 20)
+    parts = structure_split(t, title="scan_002.pdf")
+    assert clause_numbers_in(parts[0])[0] == "1"
+
+
 from service.rag import build_index, search_clauses
 
 
@@ -105,3 +125,12 @@ def test_kind_filter_narrows_results():
                     "kind": "claim", "ref_id": "c1.pdf#p1", "title": "Претензия", "page": 1}]
     hits = search_clauses(_store(docs), "просрочка", k=5, kinds=["claim"])
     assert hits and all(h["kind"] == "claim" for h in hits)
+
+
+def test_domain_filter_narrows_results():
+    # Query is "неустойка", not "договор": DOCS[1]'s indexed TEXT never contains "договор" or a
+    # stem of it (only its unindexed `title` does) -- "договор" would score 0 against domain B
+    # regardless of the filter, which would make this a false negative for the wrong reason.
+    docs = [dict(DOCS[0], domain_id="A"), dict(DOCS[1], domain_id="B")]
+    hits = search_clauses(_store(docs), "неустойка", k=5, domain=["B"])
+    assert hits and all(h["doc_id"] == "p1.pdf#p5" for h in hits)

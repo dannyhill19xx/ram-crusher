@@ -242,7 +242,7 @@ def search_clauses(store: ContextStore, query, k=10, kinds=(), domain=()):
     """
     kind_set, domain_set = set(kinds or ()), set(domain or ())
     out = []
-    for chunk, score in store.retrieve_scored(query, k=len(store.chunks) or k):
+    for chunk, score in store.retrieve_scored(query, k=len(store) or k):
         if score <= 0:
             continue
         if kind_set and chunk.kind not in kind_set:
