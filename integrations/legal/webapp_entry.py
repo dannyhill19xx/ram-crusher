@@ -7,14 +7,28 @@ local: model weights, index, SQLite store, uploaded/intake documents. Env:
                                    path POST /legal/seed is allowed to read (it comes from a form)
   RAG_HYBRID (1)                   use dense+BM25 hybrid search if the embedder is available
   RAG_DENSE_ABSTAIN_FLOOR          override the appliance's "nothing matched" floor (0 = never)
+  LEGAL_USERS / LEGAL_PASSWORD     REQUIRED: who may sign in (see require_access_control below)
+  LEGAL_SECRET                     cookie-signing key; unset = random per process (sessions drop
+                                   on restart), never a constant
+  LEGAL_ALLOW_ANONYMOUS            deliberate opt-out: serve with NO login (single-user pilot)
 """
 import os
 
 from service.config import RagConfig
 from service.llm import make_stream_fn
-from integrations.legal.auth import parse_users
+from integrations.legal.auth import parse_users, require_access_control
 from integrations.legal.store import LegalStore
 from integrations.legal.webapp import create_legal_app, resolve_abstain_floor, scan_folder
+
+# Access control is decided FIRST, before the 4.7 GB model is touched: an operator who forgot to
+# configure a login should learn that in a second, not after a five-minute boot. Everything shipped
+# in deploy/legal/ used to default LEGAL_USERS/LEGAL_PASSWORD/LEGAL_SECRET to empty, and empty users
+# means auth is off -- so following the README published the holding's entire contract archive on
+# 0.0.0.0:8000 with no login. This raises instead, naming exactly what to set; LEGAL_ALLOW_ANONYMOUS
+# is the deliberate, logged escape hatch for a genuine single-user air-gapped pilot.
+_users = parse_users(os.getenv("LEGAL_USERS")) or None
+_password = os.getenv("LEGAL_PASSWORD") or None
+require_access_control(_users, _password)
 
 
 def _try(factory, label):
@@ -51,10 +65,10 @@ app = create_legal_app(_stream, store=_store,
                        dense_weight=_cfg.dense_weight,
                        dense_abstain_floor=resolve_abstain_floor(_cfg.dense_abstain_floor),
                        intake_root=_intake,
-                       # LEGAL_USERS='alice:pw:lawyer,bob:pw:viewer' (roles) OR LEGAL_PASSWORD (single);
-                       # unset = open (demo).
-                       users=parse_users(os.getenv("LEGAL_USERS")) or None,
-                       password=os.getenv("LEGAL_PASSWORD"),
+                       # LEGAL_USERS='alice:pw:lawyer,bob:pw:viewer' (roles) OR LEGAL_PASSWORD
+                       # (single). Both empty only gets this far under LEGAL_ALLOW_ANONYMOUS.
+                       users=_users,
+                       password=_password,
                        secret=os.getenv("LEGAL_SECRET"))
 
 # warm the model so the first real request isn't cold
