@@ -37,3 +37,20 @@ def test_a_price_before_a_period_is_not_a_clause_number():
 def test_a_real_clause_after_a_price_is_still_found():
     """The rejection must not swallow the genuine clause that follows."""
     assert clause_numbers_in("Цена 100.50. Клиент согласен. 2. Сроки поставки.") == ["2"]
+
+
+def test_a_clause_after_a_same_line_colon_is_missed_by_design():
+    """Known and accepted: the boundary rule is "starts a sentence", and a colon does not end one.
+    Widening it to accept colons would re-admit the price defect in another shape ("Итого: 100.50.
+    Далее"). Unreachable in practice — see the pipeline test below."""
+    assert clause_numbers_in("Стороны договорились: 1. Товар. 2. Оплата.") == ["2"]
+
+
+def test_every_clause_is_found_in_the_parts_the_splitter_actually_produces():
+    """The guarantee that makes the limitation above harmless: structure_split cuts BEFORE each
+    clause opener, so a clause following a colon begins its own part and matches at ^."""
+    from service.structure import structure_split
+    from tests.test_structure import CLAUSED
+    parts = structure_split(CLAUSED, title="c.pdf")
+    assert [clause_numbers_in(p) for p in parts] == [
+        ["1", "2", "3", "4"], ["5", "6", "7", "8", "9"], ["10", "11", "12", "13", "14"]]
