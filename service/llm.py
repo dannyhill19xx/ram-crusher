@@ -8,9 +8,17 @@ ollama (Go /api/chat)."""
 import json
 
 
-def _messages(system, context, question):
+# What labels the retrieved context inside the system turn. NEUTRAL by default: this string ships
+# to every tenant, so naming one customer here puts their vocabulary in another's prompt. It used to
+# read "Контекст из базы клуба:", which meant a lawyer asking about a contract was told the evidence
+# came from a social club's database — a customer-visible defect, not a layering nicety.
+DEFAULT_CONTEXT_LEAD = "Контекст:"
+
+
+def _messages(system, context, question, context_lead=DEFAULT_CONTEXT_LEAD):
     """system rules + retrieved context as the SYSTEM turn (grounding), the question as USER."""
-    sys = system if not context else f"{system}\n\nКонтекст из базы клуба:\n{context}"
+    lead = context_lead or DEFAULT_CONTEXT_LEAD
+    sys = system if not context else f"{system}\n\n{lead}\n{context}"
     return [{"role": "system", "content": sys}, {"role": "user", "content": question}]
 
 
@@ -106,6 +114,7 @@ def resolve_budget_unit(cfg):
 
 
 def _inproc_stream_fn(cfg):
+    lead = getattr(cfg, "context_lead", DEFAULT_CONTEXT_LEAD)
     from llama_cpp import Llama
     draft = None
     if getattr(cfg, "prompt_lookup_tokens", 0):
@@ -121,7 +130,7 @@ def _inproc_stream_fn(cfg):
 
     def _fn(system, context, question, max_tokens):
         for chunk in llm.create_chat_completion(
-                messages=_messages(system, context, question), max_tokens=max_tokens,
+                messages=_messages(system, context, question, lead), max_tokens=max_tokens,
                 temperature=0.2, top_p=0.9, repeat_penalty=1.1, stream=True):
             piece = chunk["choices"][0].get("delta", {}).get("content")
             if piece:
@@ -132,11 +141,12 @@ def _inproc_stream_fn(cfg):
 def _llama_server_stream_fn(cfg):
     """Native llama.cpp server, OpenAI-compatible /v1/chat/completions (server applies the
     model's chat template). cache_prompt reuses the static prefix KV across requests server-side."""
+    lead = getattr(cfg, "context_lead", DEFAULT_CONTEXT_LEAD)
     import httpx
     url = cfg.llm_url.rstrip("/") + "/v1/chat/completions"
 
     def _fn(system, context, question, max_tokens):
-        body = {"messages": _messages(system, context, question), "max_tokens": max_tokens,
+        body = {"messages": _messages(system, context, question, lead), "max_tokens": max_tokens,
                 "temperature": 0.2, "top_p": 0.9, "stream": True, "cache_prompt": True}
         with httpx.stream("POST", url, json=body, timeout=600.0) as r:
             for line in r.iter_lines():
@@ -154,12 +164,13 @@ def _llama_server_stream_fn(cfg):
 
 def _ollama_stream_fn(cfg):
     """Ollama (Go) /api/chat (NDJSON: one JSON object per line; applies the model template)."""
+    lead = getattr(cfg, "context_lead", DEFAULT_CONTEXT_LEAD)
     import httpx
     url = cfg.llm_url.rstrip("/") + "/api/chat"
 
     def _fn(system, context, question, max_tokens):
         body = {"model": getattr(cfg, "ollama_model", cfg.model_key),
-                "messages": _messages(system, context, question), "stream": True,
+                "messages": _messages(system, context, question, lead), "stream": True,
                 "options": {"num_predict": max_tokens, "temperature": 0.2, "top_p": 0.9}}
         with httpx.stream("POST", url, json=body, timeout=600.0) as r:
             for line in r.iter_lines():

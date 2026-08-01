@@ -4,9 +4,9 @@ deployments/demos that don't have (or don't want) a database.
 
 Honest scope: the wikilink graph is a CORPUS FORMAT here, not a retrieval
 mechanism by itself -- linked note titles are folded into each note's text as
-extra context (the same "contextual retrieval" pattern service/etl.py already
-uses via _KIND_LEAD, situating a chunk with information it doesn't lexically
-contain). Actual ranking is still service/rag.py's hybrid BM25+dense
+extra context (the same "contextual retrieval" pattern a tenant adapter applies
+via its own template anchor, situating a chunk with information it doesn't
+lexically contain). Actual ranking is still service/rag.py's hybrid BM25+dense
 retrieval, exactly as for every other source -- a vault of notes does not
 replace real retrieval, it's just another way to get docs into it."""
 import re
@@ -45,7 +45,7 @@ def _title_of(path: Path, text: str) -> str:
 
 def read_vault(vault_dir) -> list[dict]:
     """Walk `vault_dir` for *.md files -> [{kind, ref_id, domain_id, title, text}, ...],
-    the same doc shape service/etl.py's build_docs() produces, so it plugs
+    the same doc shape a tenant adapter's build_docs() produces, so it plugs
     directly into service/rag.py's build_index(). `domain_id` is the note's
     top-level folder (e.g. "raw"/"wiki"/"outputs"), so ChatRequest.domain[]
     filtering works the same way it does for Postgres-sourced docs."""
