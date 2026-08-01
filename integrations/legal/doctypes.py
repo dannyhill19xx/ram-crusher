@@ -43,12 +43,27 @@ _RULES = [
 ]
 
 
+BODY_SCAN_CHARS = 6000   # wide enough for a multi-page preamble; safe because earliest-match wins
+
+
 def classify(title, text=""):
-    """Return a DOC_TYPES key. `title` is checked first (it is usually the document heading);
-    the body is the fallback for scans whose title is just a filename."""
-    for haystack in ((title or ""), (text or "")[:2000]):
-        low = haystack.lower()
-        for key, pattern in _RULES:
-            if re.search(pattern, low):
-                return key
-    return "other"
+    """Return a DOC_TYPES key.
+
+    The title is authoritative when it carries signal — it is normally the document's own heading.
+    Falling back to the body, the winner is the match that appears EARLIEST, not the first rule in
+    the list: a document names itself at the top, while "иск" in a dispute clause or "Страхование
+    груза" in a delivery clause appear far below. Measured 2026-08-01: with first-rule-wins, a
+    supply contract whose title was a scan filename was filed as `lawsuit` because its ordinary
+    dispute clause said "иск" — and a misfiled document silently vanishes from the lawyer's filter.
+    """
+    low_title = (title or "").lower()
+    for key, pattern in _RULES:
+        if re.search(pattern, low_title):
+            return key
+    low_body = (text or "")[:BODY_SCAN_CHARS].lower()
+    best = None
+    for key, pattern in _RULES:
+        m = re.search(pattern, low_body)
+        if m and (best is None or m.start() < best[0]):
+            best = (m.start(), key)
+    return best[1] if best else "other"

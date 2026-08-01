@@ -49,3 +49,31 @@ def test_every_type_has_a_russian_label_for_the_ui():
 def test_more_specific_type_wins_over_the_generic_one():
     """"Договор залога" contains "договор" — the generic supply rule must not shadow it."""
     assert classify("ДОГОВОР ЗАЛОГА № 5", "") == "pledge"
+
+
+def test_a_dispute_clause_does_not_turn_a_supply_contract_into_a_lawsuit():
+    """Measured 2026-08-01: with a scan filename as the title, "иск предъявляется по месту
+    нахождения ответчика" — ordinary boilerplate — outranked the document's own heading, and the
+    contract vanished from the supply filter."""
+    body = ("ДОГОВОР ПОСТАВКИ № 44/2026. 1. Поставщик передаёт товар. "
+            "2. Иск предъявляется по месту нахождения ответчика.")
+    assert classify("scan_002.pdf", body) == "supply"
+
+
+def test_an_insurance_clause_does_not_turn_a_supply_contract_into_an_insurance_policy():
+    body = ("ДОГОВОР ПОСТАВКИ № 12. 1. Поставщик передаёт товар. "
+            "2. Страхование груза в пути осуществляется поставщиком.")
+    assert classify("Приложение_3.pdf", body) == "supply"
+
+
+def test_a_type_marker_behind_a_long_preamble_is_still_found():
+    """Multi-page requisites and approval blocks pushed the heading past the old 2000-char window,
+    and the document was filed as `other`."""
+    preamble = "УТВЕРЖДАЮ. СОГЛАСОВАНО. Реквизиты сторон и банковские данные. " * 60
+    assert classify("scan_003.pdf", preamble + "ДОГОВОР ПОСТАВКИ № 7. Поставщик передаёт товар.") == "supply"
+
+
+def test_the_title_still_wins_over_the_body():
+    """A heading is authoritative: a protocol of disagreement ABOUT a supply contract is a
+    protocol, not a supply contract."""
+    assert classify("ПРОТОКОЛ РАЗНОГЛАСИЙ", "ДОГОВОР ПОСТАВКИ № 44/2026 ...") == "disagreement"
