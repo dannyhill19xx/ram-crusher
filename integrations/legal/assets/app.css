@@ -59,3 +59,5 @@ a { color: #1d3357; }
 .empty { color: var(--slate); font-style: italic; padding: 12px 0; }
 .empty .drop { border: 2px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center;
                color: var(--slate); font-style: normal; margin-top: 10px; }
+
+.hit.current { background: #fff6e6; border-left-color: var(--navy); }

@@ -143,7 +143,8 @@ def test_engine_default_labels_context_without_naming_anyone():
 
 # --------------------------------------------------------------------- delivery surface
 
-LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack", "search_clauses"}
+LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack", "search_clauses",
+             "clause_numbers_in"}
 
 
 def test_the_legal_app_uses_a_small_frozen_engine_api():
@@ -152,9 +153,13 @@ def test_the_legal_app_uses_a_small_frozen_engine_api():
     modules that belong in the app itself. `search_clauses` joined deliberately on 2026-08-01 (spec
     §5, docs/superpowers/specs/2026-08-01-legal-precedent-search-design.md): the search-first home
     screen needs the part-level hits `retrieve_and_pack` does not expose (it packs prompt text under
-    a budget; a human reading results needs doc_id/page/clause_nums, unpacked). If this set grows
-    again, the boundary is eroding and shipping the engine as an opaque artifact gets harder —
-    update deliberately, not by drift."""
+    a budget; a human reading results needs doc_id/page/clause_nums, unpacked). `clause_numbers_in`
+    joined the same day (task 9, the /legal/doc citation-following view): the document view renders
+    the SAME per-part citation format the search hit already used (`format_citation` takes
+    `clause_nums`), and re-deriving clause numbers with new, app-local regex would both duplicate
+    service/structure.py's sentence-boundary logic and risk drifting from the search page's
+    numbering for identical text. If this set grows again, the boundary is eroding and shipping the
+    engine as an opaque artifact gets harder — update deliberately, not by drift."""
     legal = REPO / "integrations" / "legal"
     if not legal.exists():
         pytest.skip("legal app not present")
