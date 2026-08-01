@@ -55,6 +55,13 @@ def classify(title, text=""):
     груза" in a delivery clause appear far below. Measured 2026-08-01: with first-rule-wins, a
     supply contract whose title was a scan filename was filed as `lawsuit` because its ordinary
     dispute clause said "иск" — and a misfiled document silently vanishes from the lawyer's filter.
+
+    Known edge, accepted rather than patched: a rival keyword sitting ABOVE the heading still wins
+    — e.g. front-matter "Страхование ответственности сторон произведено..." before "ДОГОВОР
+    ПОСТАВКИ" files the contract as `insurance` (measured 2026-08-01, keyword at offset 78 vs
+    heading at 150). Far narrower than the bug it replaced, which triggered on a match ANYWHERE in
+    the document. The type is editable after ingest, so a wrong guess costs one click; a third
+    heuristic stacked on the other two would cost predictability.
     """
     low_title = (title or "").lower()
     for key, pattern in _RULES:

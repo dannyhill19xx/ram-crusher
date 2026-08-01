@@ -77,3 +77,14 @@ def test_the_title_still_wins_over_the_body():
     """A heading is authoritative: a protocol of disagreement ABOUT a supply contract is a
     protocol, not a supply contract."""
     assert classify("ПРОТОКОЛ РАЗНОГЛАСИЙ", "ДОГОВОР ПОСТАВКИ № 44/2026 ...") == "disagreement"
+
+
+def test_a_rival_keyword_above_the_heading_still_wins_by_design():
+    """Accepted limitation, pinned so it is a decision and not a surprise. Earliest-match-wins is
+    only as good as the assumption that a document names itself before it discusses anything else;
+    front-matter that mentions another document type breaks that. The type is user-editable, which
+    is why this is cheaper to accept than to add a third heuristic."""
+    body = ("СОГЛАСОВАНО. Настоящая сделка подлежит обязательному уведомлению страховщика. "
+            "Страхование ответственности сторон произведено в установленном порядке. "
+            "ДОГОВОР ПОСТАВКИ № 7. Поставщик передаёт товар покупателю.")
+    assert classify("scan_004.pdf", body) == "insurance"
