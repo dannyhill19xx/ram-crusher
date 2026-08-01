@@ -63,3 +63,20 @@ def build_docx(result: dict) -> bytes:
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
+
+
+def build_draft_docx(title: str, body: str) -> bytes:
+    """A draft assembled from collected formulations. Separate from build_docx, which renders the
+    risk report: the two documents share nothing but the library, and merging them behind a flag
+    would make both harder to change."""
+    from docx import Document                            # lazy: only when exporting
+
+    d = Document()
+    d.add_heading(title, level=0)
+    d.add_paragraph("Проект. Требует проверки юристом.")
+    for block in (body or "").split("\n\n"):
+        if block.strip():
+            d.add_paragraph(block.strip())
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()

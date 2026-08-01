@@ -30,8 +30,9 @@ from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
 from integrations.legal.citation import format_citation
+from integrations.legal.buffer import FormulationBuffer
 from integrations.legal.doctypes import DOC_TYPES
-from integrations.legal.docx_export import build_docx
+from integrations.legal.docx_export import build_docx, build_draft_docx
 from integrations.legal.pipeline import analyze_document
 from integrations.legal.report import render_report
 from integrations.legal.store import LegalStore
@@ -85,10 +86,17 @@ def _render_hit(hit, query):
         open_btn = f'<a href="{href}"><button type="button">Открыть</button></a>'
     else:
         open_btn = '<button type="button" disabled>Открыть</button>'
+    # `_render_hit`'s output is placed OUTSIDE the search `<form class="searchbar">` (see home()
+    # below: the searchbar form closes right after its own submit button, before `body` -- the
+    # string built from these hits -- is spliced in as a sibling). A <form> here is therefore not
+    # nested inside another <form>, which browsers would otherwise silently drop.
+    add_form = (f'<form method="post" action="/legal/buffer/add" style="display:inline">'
+                f'<input type="hidden" name="doc_id" value="{html.escape(doc_id)}">'
+                f'<button type="submit">Вставить в проект</button></form>')
     return (f'<div class="hit"><span class="cite">{cite}</span>'
             f'<div class="body">{_highlight(hit["text"], query)}</div>'
             f'<div class="acts">{open_btn}<button>Скопировать</button>'
-            f'<button>Вставить в проект</button></div></div>')
+            f'{add_form}</div></div>')
 
 
 # Measured 2026-08-01: 10 near-duplicate supply contracts (same template, differing only in the
@@ -324,7 +332,8 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
                 <button type="submit">Найти</button>
               </form>
               <div class="muted">Поиск по {total} фрагментам архива · со ссылкой на документ и страницу
-                · <a href="/legal/documents">Загрузить / документы →</a></div>
+                · <a href="/legal/documents">Загрузить / документы →</a>
+                · <a href="/legal/buffer">Проект документа ({app.state.buffer.count()})</a></div>
               <div style="margin-top:16px;">{body}</div>
               <div class="muted" style="margin-top:24px;">
                 Результаты — кандидаты для проверки юристом. Формулировки приведены дословно из архива.</div>
@@ -433,6 +442,50 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     app.state.store = st
     app.state.index = idx
     app.state.analyze = analyze_and_store      # exposed so folder-intake can reuse it
+
+    # Per-process buffer. Single-team appliance: one shared collection is the honest scope, and a
+    # per-user one needs a session store this deployment does not have yet.
+    app.state.buffer = FormulationBuffer()
+
+    def _find_part(doc_id):
+        return next((c for c in getattr(app.state.index, "chunks", []) if c.ref_id == doc_id), None)
+
+    @app.post("/legal/buffer/add")
+    def buffer_add(doc_id: str = Form(...)):
+        chunk = _find_part(doc_id)
+        if chunk is None:
+            raise HTTPException(status_code=404, detail="фрагмент не найден")
+        app.state.buffer.add({"doc_id": chunk.ref_id, "title": chunk.title, "page": chunk.page,
+                              "clause_nums": clause_numbers_in(chunk.text), "text": chunk.text})
+        st.log("buffer_add", chunk.ref_id)
+        return RedirectResponse("/legal/buffer", status_code=303)
+
+    @app.get("/legal/buffer", response_class=HTMLResponse)
+    def buffer_view():
+        items = app.state.buffer.items()
+        blocks = "".join(
+            f'<div class="hit"><span class="cite">'
+            f'{html.escape(format_citation(i["title"], i["page"], i["clause_nums"]))}</span>'
+            f'<div class="body">{html.escape(i["text"])}</div></div>' for i in items)
+        action = ('<a href="/legal/buffer/export"><button>Выгрузить DOCX</button></a>'
+                  if items else '<div class="muted">Буфер пуст.</div>')
+        return _page(f'<div class="col results"><h2>Проект документа</h2>'
+                     f'<div class="muted">Общий буфер команды: черновик — один на всех '
+                     f'пользователей приложения в этой версии; двое юристов, работающих '
+                     f'одновременно, увидят и соберут одни и те же фрагменты.</div>'
+                     f'{blocks}{action}</div>')
+
+    @app.get("/legal/buffer/export")
+    def buffer_export():
+        items = app.state.buffer.items()
+        if not items:
+            raise HTTPException(status_code=400, detail="буфер пуст")
+        data = build_draft_docx("Проект документа", app.state.buffer.assemble())
+        st.log("buffer_export", f"{len(items)} формулировок")
+        return Response(content=data,
+                        media_type="application/vnd.openxmlformats-officedocument."
+                                   "wordprocessingml.document",
+                        headers={"Content-Disposition": 'attachment; filename="draft.docx"'})
 
     @app.get("/legal/search", response_class=HTMLResponse)
     def search(q: str = ""):
