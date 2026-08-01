@@ -7,7 +7,12 @@ retrieval unit does not have; the specific matching clause is highlighted when t
 
 
 def format_citation(title, page, clause_nums):
-    """'Договор залога № 88 · стр. 2 · п. 5–9'. Absent parts are omitted, never invented."""
+    """'Договор залога № 88 · стр. 2 · п. 5–9'. Absent parts are omitted, never invented.
+
+    Returns UNESCAPED text: `title` comes from a document and may contain markup. Callers
+    rendering into HTML must escape it (the web UI does). Escaping here would corrupt the
+    string for non-HTML consumers such as the DOCX export.
+    """
     bits = [str(title).strip()] if title else []
     if page is not None:
         bits.append(f"стр. {page}")
