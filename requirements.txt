@@ -1,3 +1,19 @@
 matplotlib>=3.7
 pytest>=8.0
 numpy>=1.24
+
+# --- needed to RUN THE TEST SUITE, not to run the engine -------------------------------------
+# This file is what CI installs and what README tells a developer to install, so it has to cover
+# everything `python -m pytest` touches. Until 2026-08-02 it did not, and the consequence was not
+# a few skipped tests: tests/integrations/test_legal_docx.py imports `docx` at module scope, so
+# collection aborted with "Interrupted: 3 errors during collection" and CI ran ZERO tests. master
+# was red on that from 2026-07-30 and nobody noticed, because all three packages below happen to
+# be installed on the dev box -- local green and CI red coexisted for four days.
+#
+# These are the legal app's runtime deps, pinned for DELIVERY in deploy/legal/requirements-legal.txt.
+# Listed again here on purpose instead of having CI install that file: this list answers "what does
+# the test suite need", and a test dependency that stays invisible until collection collapses is
+# precisely the failure being fixed.
+python-docx>=1.0            # module-scope import in the DOCX export tests -> breaks COLLECTION
+pypdf>=4.0                  # lazily imported by the PDF extractor -> breaks PDF ingestion tests
+python-multipart>=0.0.9     # FastAPI needs it for the UploadFile route -> breaks upload tests

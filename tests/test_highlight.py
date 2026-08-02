@@ -128,10 +128,25 @@ CLAUSE = ("{i}. Поставщик обязуется передать Поку�
 BIG_DOC = [{"text": CLAUSE.format(i=i), "kind": "supply", "ref_id": f"big.txt#p1.{i}",
             "title": "Договор поставки № 1", "page": 1} for i in range(1, 301)]
 
-# Budget for ONE render of the 300-chunk fixture above. Measured after the fix: 6 ms at 6 terms,
-# 37 ms at the 64-term cap. 2 s leaves ~50x headroom for a loaded CI box while still failing hard
-# if the per-word multiplication ever comes back (it cost 15.6 s at 1000 words, 64.6 s at 4000).
-RENDER_BUDGET = 2.0
+# The property under test is BOUNDEDNESS, not speed: a render with 4000 junk query words must
+# cost about what a render with two costs. An absolute second-count measures the RUNNER, not the
+# code. Measured 2026-08-02 on the dev box, the search-screen case took 0.70 s against the old
+# 2.0 s budget -- 2.9x headroom, which a two-core CI runner would eat, turning a real guard into
+# a flaky one. So the guard is a RATIO against a baseline taken on the same machine in the same
+# run, with an absolute floor below which timer noise and warm-up dominate.
+#
+# It still fails hard on the defect it exists for: the per-word multiplication cost 15.6 s at
+# 1000 words and 64.6 s at 4000 against a ~6 ms baseline -- ratios in the thousands.
+RENDER_RATIO = 8.0
+RENDER_FLOOR = 0.5      # s; a render this quick is fine regardless of what the baseline was
+
+
+def _bounded(secs, base, what):
+    limit = max(RENDER_FLOOR, base * RENDER_RATIO)
+    assert secs <= limit, (
+        f"{what} took {secs:.2f} s against a {base:.3f} s baseline on this machine "
+        f"(limit {limit:.2f} s = max({RENDER_FLOOR}, {RENDER_RATIO}x baseline)); "
+        f"the per-word multiplication is back")
 
 
 def _junk(n):
@@ -156,12 +171,11 @@ def test_a_pathological_query_cannot_burn_the_cpu_of_the_whole_appliance():
     TestClient(app).get("/health")                 # start the app so app.state is live
     document = _doc_route(app)
 
+    _render(document, "")                          # warm caches so the baseline is not first-call
     _, base = _render(document, "")
     for n in (512, 1000, 2000, 4000):
         _, secs = _render(document, "товар поставщик " + _junk(n))
-        assert secs < RENDER_BUDGET, (
-            f"{n} distinct query words took {secs:.2f} s to render one document "
-            f"(baseline {base:.3f} s); the per-word multiplication is still there")
+        _bounded(secs, base, f"{n} distinct query words rendering one document")
 
 
 def test_the_highlighting_cap_is_disclosed_rather_than_silently_applied():
@@ -192,7 +206,13 @@ def test_the_search_screen_is_bounded_too():
     app = create_legal_app(stream_fn=lambda s, c, q, m: iter(["ok"]), index=build_index(BIG_DOC))
     TestClient(app).get("/health")
     home = next(r.endpoint for r in app.routes if getattr(r, "path", "") == "/")
-    t = time.perf_counter()
-    home(q="товар поставка " + _junk(2000), kind=[])
-    secs = time.perf_counter() - t
-    assert secs < RENDER_BUDGET, f"/?q= with 2 real terms and 2000 junk words took {secs:.2f} s"
+
+    def _timed(q):
+        t = time.perf_counter()
+        home(q=q, kind=[])
+        return time.perf_counter() - t
+
+    _timed("товар поставка")                       # warm: first call pays index/tokeniser setup
+    base = _timed("товар поставка")
+    secs = _timed("товар поставка " + _junk(2000))
+    _bounded(secs, base, "/?q= with 2 real terms and 2000 junk words")
