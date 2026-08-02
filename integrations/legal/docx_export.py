@@ -124,6 +124,12 @@ def build_docx(result: dict) -> bytes:
 
     if (result.get("summary") or "").strip():
         d.add_heading("Выжимка по документу", level=1)
+        # The warning has to travel WITH the document. The exported .docx outlives the screen it
+        # was generated from and gets forwarded, so a summary cut off by the model's token ceiling
+        # would otherwise arrive somewhere else looking complete.
+        if result.get("summary_truncated"):
+            d.add_paragraph(s("Выжимка оборвана: достигнут предел длины ответа модели. Ниже "
+                              "приведено не всё содержание документа — сверьтесь с оригиналом."))
         d.add_paragraph(s(result["summary"]))
 
     d.add_paragraph("")
