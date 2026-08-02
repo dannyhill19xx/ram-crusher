@@ -15,7 +15,7 @@ local: model weights, index, SQLite store, uploaded/intake documents. Env:
 import os
 
 from service.config import RagConfig
-from service.llm import make_stream_fn
+from service.llm import make_stream_fn, make_token_counter
 from integrations.legal.auth import parse_users, require_access_control
 from integrations.legal.store import LegalStore
 from integrations.legal.webapp import create_legal_app, resolve_abstain_floor, scan_folder
@@ -69,7 +69,11 @@ app = create_legal_app(_stream, store=_store,
                        # (single). Both empty only gets this far under LEGAL_ALLOW_ANONYMOUS.
                        users=_users,
                        password=_password,
-                       secret=os.getenv("LEGAL_SECRET"))
+                       secret=os.getenv("LEGAL_SECRET"),
+                       # The model's OWN tokenizer, loaded vocab-only (~1 s, ~89 MB, no weights).
+                       # Without it the analysis cannot tell a finished summary from one that ran
+                       # out of budget, and the page shows a sentence ending mid-word as complete.
+                       count_tokens=make_token_counter(_cfg))
 
 # warm the model so the first real request isn't cold
 for _ in _stream("Разогрев модели.", "", "Разогрев.", 4):

@@ -79,3 +79,13 @@ code { background: var(--mist); border: 1px solid var(--line); border-radius: 4p
 .empty { color: var(--slate); font-style: italic; padding: 12px 0; }
 .empty .drop { border: 2px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center;
                color: var(--slate); font-style: normal; margin-top: 10px; }
+
+/* Queue indicator. A ring alone says "something is happening" and nothing else, so it always
+   sits next to a line of numbers (see _queue_sentence): on a queue measured in hours, motion
+   without progress is indistinguishable from a hang. */
+.ring { width: 30px; height: 30px; border: 3px solid var(--line);
+        border-top-color: var(--navy); border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ring.small { width: 15px; height: 15px; border-width: 2px; display: inline-block;
+              vertical-align: -3px; margin-right: 7px; }
+@media (prefers-reduced-motion: reduce) { .ring { animation: none; border-top-color: var(--gold); } }

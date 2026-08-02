@@ -228,9 +228,42 @@ def test_seeded_documents_carry_their_recognised_type(tmp_path):
     assert "arenda.txt" not in filtered and "postavka.txt" not in filtered
 
 
-def test_a_seeded_document_can_be_analyzed_on_demand(tmp_path):
-    """The seed deliberately skips analysis, so there has to be a way to ask for it afterwards —
-    otherwise "risk analysis runs when a document is opened for it" is another dead promise."""
+def test_the_seed_response_does_not_wait_for_the_model(tmp_path):
+    """The property that matters, restated after 2026-08-02.
+
+    This test used to assert the seed never calls the model at all. That was the right guard for
+    the design of the day -- the previous startup scan ran a full analysis per document and took
+    hours before the appliance answered anything. Analysis is now QUEUED automatically instead,
+    at the user's request, so "never calls the model" is no longer true and no longer the point.
+
+    What still protects the appliance is that the seed does not BLOCK on the model: search must be
+    live the moment indexing finishes, whatever the queue is doing behind it. Measured on the dev
+    box, one analysis is 215-379 s; fifteen documents is over an hour, and the pilot's several
+    hundred is more than a day. A seed that waited for that is the failure being pinned here.
+    """
+    import threading
+
+    released = threading.Event()
+    entered = threading.Event()
+
+    def blocking_model(system, context, question, max_tokens):
+        entered.set()
+        released.wait(timeout=30)          # stands in for minutes of inference
+        yield "{}" if "Верни JSON" in question else "разбор"
+
+    root = _archive(tmp_path)
+    app, c = _client(tmp_path, root, stream_fn=blocking_model)
+    try:
+        r = c.post("/legal/seed", data={"folder": str(root)})   # must return while the model hangs
+        assert r.status_code in (200, 303)
+        assert app.state.store.list_documents(), "the seed indexed nothing"
+        assert c.get("/", params={"q": "поставка"}).status_code == 200, (
+            "search was unavailable while the analysis queue was busy")
+    finally:
+        released.set()
+
+
+def test_a_seeded_document_can_still_be_analyzed_on_demand(tmp_path):
     calls = []
 
     def fake(system, context, question, max_tokens):
@@ -242,7 +275,6 @@ def test_a_seeded_document_can_be_analyzed_on_demand(tmp_path):
     c.post("/legal/seed", data={"folder": str(root)})
     doc_id = next(d["id"] for d in app.state.store.list_documents()
                   if d["source"] == "postavka.txt")
-    assert not calls, "the seed itself must stay model-free"
 
     r = c.post(f"/legal/doc/{doc_id}/analyze")
     assert r.status_code == 200 and "Отчёт по рискам" in r.text
