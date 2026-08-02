@@ -25,7 +25,10 @@ def test_single_chunk_has_no_reduce_and_keeps_page_tag():
 
 
 def test_empty_and_blank_inputs():
-    assert map_reduce_summarize([], _fake) == {"summary": "", "map": [], "rounds": 0}
+    # `truncated` joined the result on 2026-08-02 so a summary cut off by its token ceiling can
+    # be labelled instead of shown as complete. Nothing was generated here, so nothing was cut.
+    assert map_reduce_summarize([], _fake) == {"summary": "", "map": [], "rounds": 0,
+                                               "truncated": False}
     assert map_reduce_summarize([{"text": "   ", "page": 1}], _fake)["map"] == []
 
 

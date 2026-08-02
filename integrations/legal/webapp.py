@@ -311,7 +311,8 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
                      users=None, password: str = None, secret: str = None,
                      intake_root: str = None, dense_weight: float = 0.7,
                      dense_abstain_floor: float = None,
-                     max_upload_bytes: int = MAX_UPLOAD_BYTES) -> FastAPI:
+                     max_upload_bytes: int = MAX_UPLOAD_BYTES,
+                     count_tokens=None) -> FastAPI:
     """`intake_root`: the ONLY folder (with its subfolders) `/legal/seed` may read. The seed folder
     arrives from a form field, i.e. it is user input reaching the filesystem; unconstrained, the
     route is a read primitive that would happily index C:\\ into a search screen. None disables
@@ -407,7 +408,11 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         return docs, index_docs, full
 
     def _analyze(docs, full):
-        res = analyze_document(docs, stream_fn)
+        # `count_tokens` is what lets the summary say it was cut off. Without it the analysis
+        # cannot tell "the model finished" from "the model ran out of budget", so it reports
+        # nothing rather than guessing -- and the page then shows a sentence ending mid-word as
+        # though it were the whole document.
+        res = analyze_document(docs, stream_fn, count_tokens=count_tokens)
         res["review"] = review_document(stream_fn, full)
         return res
 
