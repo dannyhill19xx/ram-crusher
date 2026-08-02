@@ -87,6 +87,11 @@ class RagConfig:
     # docs/legal/CAPABILITIES.md for the honest CPU-vs-GPU tradeoff.
     long_context: bool = os.getenv("RAG_LONG_CONTEXT", "0") != "0"
     threads: int = int(os.getenv("RAG_THREADS", "4"))
+    # Label placed before the retrieved context in the system turn. Neutral by default because this
+    # engine serves every tenant: naming one customer here puts their vocabulary in another's prompt
+    # (it read "Контекст из базы клуба:" until 2026-07-31, so the legal appliance told the model its
+    # contract evidence came from a social club). A tenant overrides it in their own config.
+    context_lead: str = os.getenv("RAG_CONTEXT_LEAD", "Контекст:")
     # Chat template for the instruct model. "chatml" is correct for Qwen/RuadaptQwen3 (fixes the
     # system-prompt leak + looping seen with raw completion). Empty -> llama.cpp auto-detects
     # from the GGUF's embedded chat_template.

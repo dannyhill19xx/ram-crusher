@@ -119,6 +119,31 @@ def test_no_clause_text_is_lost():
         assert needle in joined, needle
 
 
+# --------------------------------------------- the retrieval text vs. the quotation (2026-08-01)
+
+def test_the_indexed_half_of_a_pair_is_byte_identical_to_the_old_output():
+    """Non-negotiable. Pulling the quotation out must not move one byte of what gets indexed and
+    scored — the 0.812 grounding figure in the module docstring is an artefact of THIS string, and
+    a change here silently invalidates it."""
+    pairs = structure.structure_split_pairs(CLAUSED, title="c.pdf")
+    assert [indexed for indexed, _q in pairs] == structure.structure_split(CLAUSED, title="c.pdf")
+
+
+def test_the_quoted_half_is_the_document_and_nothing_else():
+    """No title, no injected identifier: every quoted part occurs word for word in the source."""
+    source = " ".join(CLAUSED.split())
+    for indexed, quote in structure.structure_split_pairs(CLAUSED, title="c.pdf"):
+        assert " ".join(quote.split()) in source, quote
+        assert "c.pdf" not in quote
+        assert indexed.endswith(quote)          # the anchor is a PREFIX and only a prefix
+
+
+def test_an_unanchored_split_quotes_itself():
+    pairs = structure.structure_split_pairs(CLAUSED, title="c.pdf", min_words=20, max_words=30,
+                                            anchor=False)
+    assert pairs and all(indexed == quote for indexed, quote in pairs)
+
+
 # ------------------------------------------------------------------ anchor construction
 
 def test_anchor_prefers_the_sentence_carrying_an_amount():
@@ -167,6 +192,23 @@ def test_structure_aware_keeps_page_provenance_and_ref_ids():
     assert all(d["page"] == 7 for d in docs)
     assert all(d["ref_id"].startswith("c.pdf#p7") for d in docs)
     assert len({d["ref_id"] for d in docs}) == len(docs)      # citations stay distinguishable
+
+
+def test_pages_to_docs_carries_a_quotation_only_where_it_anchored():
+    """The doc dict an existing caller sees must stay byte-identical: the `quote` key exists only
+    on parts that actually got an anchor welded onto them."""
+    pages = [{"page": 1, "text": CLAUSED, "approx": False}]
+    smart = pages_to_docs(pages, source="c.pdf", chunk_chars=100000, structure_aware=True)
+    assert smart and all(d["quote"] and d["quote"] != d["text"] for d in smart)
+    assert all(d["text"].endswith(d["quote"]) for d in smart)
+    plain = pages_to_docs(pages, source="c.pdf", chunk_chars=100000)
+    assert all("quote" not in d for d in plain)
+
+
+def test_an_unstructured_page_gets_no_quotation():
+    pages = [{"page": 1, "text": "обычный текст " * 200, "approx": False}]
+    docs = pages_to_docs(pages, source="c.txt", chunk_chars=500, structure_aware=True)
+    assert docs and all("quote" not in d for d in docs)
 
 
 def test_structure_aware_is_off_by_default():

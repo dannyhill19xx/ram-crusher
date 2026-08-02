@@ -1,0 +1,81 @@
+/* Offline by construction: no remote stylesheet import, no webfont file. The system stack renders
+   Cyrillic well on every target OS, and shipping font binaries would bloat an air-gapped delivery. */
+:root {
+  --navy: #14243f; --gold: #b0894f; --mist: #f5f7fa; --line: #e3e8ef;
+  --slate: #5c6b7f; --risk-high: #b23b3b; --risk-mid: #c98a2e;
+  --sans: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --serif: Georgia, "Times New Roman", serif;
+}
+
+* { box-sizing: border-box; }
+body { font-family: var(--sans); color: #1f2833; margin: 0; background: #eef1f5; }
+
+.wrap { max-width: 1100px; margin: 0 auto; padding: 0 0 40px; }
+.top { background: linear-gradient(135deg, #14243f, #0c1626); color: #fff; padding: 22px 34px; }
+.top h1 { font-family: var(--serif); font-size: 23px; }
+.top .s { color: #9fb0c6; font-size: 13px; margin-top: 4px; }
+
+.card { background: #fff; margin: 22px 34px; padding: 22px 26px; border-radius: 10px;
+        box-shadow: 0 2px 12px rgba(20, 36, 63, .06); }
+h2 { font-family: var(--serif); color: var(--navy); font-size: 17px; margin: 0 0 12px; }
+
+input, button { font: inherit; }
+input[type=text] { width: 70%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 6px; }
+input[type=file] { padding: 8px 0; }
+button { background: var(--navy); color: #fff; border: 0; border-radius: 6px; padding: 9px 18px;
+         cursor: pointer; }
+button:hover { background: #1d3357; }
+
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+th { color: var(--slate); font-family: var(--serif); }
+a { color: #1d3357; }
+.muted { color: var(--slate); font-size: 13px; }
+
+.hit { border-left: 3px solid var(--gold); padding: 8px 12px; margin: 8px 0; background: var(--mist);
+       border-radius: 0 6px 6px 0; }
+.hit .src { color: var(--slate); font-size: 12px; }
+.pill { background: #eef1f5; color: var(--slate); border-radius: 4px; padding: 1px 7px; font-size: 12px; }
+
+/* --- search screen (next task): 3-column layout --- */
+.layout { display: grid; grid-template-columns: 240px 1fr 280px; align-items: start; }
+.col { padding: 20px 24px; }
+.filters { border-right: 1px solid var(--line); background: var(--mist); }
+.results { min-width: 0; }
+.related { border-left: 1px solid var(--line); }
+
+.searchbar { display: flex; gap: 10px; padding: 18px 24px; border-bottom: 1px solid var(--line);
+             background: #fff; }
+.searchbar input[type=text] { width: 100%; }
+
+.hit .cite { color: var(--gold); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.hit .body { font-size: 15px; line-height: 1.55; margin-top: 4px; }
+.hit mark { background: rgba(176, 137, 79, .2); border-bottom: 2px solid var(--gold); color: inherit; }
+.hit .acts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
+/* The cited part must read as "this is the one you came for" against a page of plain .hit blocks
+   (var(--gold) border on var(--mist)). Kept: border-left-color: var(--navy) -- from both rules,
+   swaps the gold citation-marker border for navy, the same accent the top bar and headings use
+   for "this is structural/current chrome, not body text". Kept: background: #fff6e6 -- the newer
+   warm cream tint, not the older rule's background:#fff, because on the app's own #eef1f5 page
+   background a pure white block barely differs from `.card`'s white, while the cream is the
+   actual visible "beige block" a lawyer's eye can find on a long scroll. Kept: box-shadow from the
+   older rule -- it's a subtle navy-tinted lift (matches the tint already used on `.card`), and it
+   layers fine under a cream fill; dropping it would have been reflexive, not deliberate, since it
+   was doing real work (elevating the block, not fighting the background change).*/
+.hit.current { border-left-color: var(--navy); background: #fff6e6; box-shadow: 0 1px 6px rgba(20, 36, 63, .1); }
+
+.sep { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
+
+/* Archive-seed report. The per-file failure list is the reason the page exists, so it is styled
+   to be read, not tucked away as muted small print: a seed that indexed 480 of 500 documents
+   looks exactly like a clean one until a lawyer's search comes back empty. */
+.failures { margin-top: 12px; font-size: 14px; }
+.failures b { color: var(--risk-high); }
+.failures ul { margin: 6px 0 0; padding-left: 20px; }
+.failures li { color: var(--slate); line-height: 1.5; }
+code { background: var(--mist); border: 1px solid var(--line); border-radius: 4px;
+       padding: 1px 5px; font-size: 13px; }
+
+.empty { color: var(--slate); font-style: italic; padding: 12px 0; }
+.empty .drop { border: 2px dashed var(--line); border-radius: 8px; padding: 28px; text-align: center;
+               color: var(--slate); font-style: normal; margin-top: 10px; }

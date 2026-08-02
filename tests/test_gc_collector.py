@@ -101,6 +101,18 @@ def test_budget_below_protected_set_is_rejected(tmp_path):
                                 store_root=str(tmp_path), young_pages=2, sink_pages=1)
 
 
+def test_budget_below_working_set_raises_informative_error(tmp_path):
+    # sink+young = 3 (constructor OK), but observe with k=3 needs W = 6 pages resident.
+    # Before this guard the failure was a bare `assert len(_res) <= self.budget` from
+    # deep inside observe(); now the caller learns which knob to move (WASTE #11).
+    gc, K, V, page = _mk(tmp_path, n_pages=12, budget=5, young=2, sink=1)     # 5 < W=6
+    q = np.zeros(gc.d, np.float32)
+    with pytest.raises(ValueError, match="working set"):
+        gc.observe(q, k=3)
+    # sanity: with k small enough to fit the budget, observe still works
+    gc.observe(q, k=1)                                                        # W = 4 <= 5
+
+
 def test_correctness_no_budget_pressure_matches_full(tmp_path):
     # with a generous budget and k covering the needle, output tracks full attention
     gc, K, V, page = _mk(tmp_path, n_pages=8, budget=8, seed=7)
