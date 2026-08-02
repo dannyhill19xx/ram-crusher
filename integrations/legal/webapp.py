@@ -22,6 +22,7 @@ import html
 import os
 import re as _re
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -421,6 +422,143 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     # ContextStore.ingest_docs rebuilds the whole retriever on each call.
     ingest_lock = threading.Lock()
 
+    # ------------------------------------------------------------------ background analysis queue
+    #
+    # Seeding indexes for SEARCH in seconds; the risk analysis is minutes. Measured on the dev box
+    # with the 7B: 215, 286, 303 and 379 s per document. They cannot overlap -- `model_lock` above
+    # exists because two concurrent inferences segfaulted the process -- so the honest shape is a
+    # queue of one worker, not a fan-out.
+    #
+    # That arithmetic is why the seed does not analyse inline: 15 documents is ~1.2 h and the §7
+    # pilot's "несколько сотен" is over a day. Blocking the appliance for that is what the previous
+    # startup scan did. So: index immediately, analyse in the background, and let the lawyer see
+    # exactly where the queue is instead of a spinner with no end in sight.
+    #
+    # A document someone OPENS jumps to the head. It cannot preempt -- an inference in flight
+    # cannot be interrupted -- so the worst case is one document's wait, which the UI states.
+    _q = []                                   # doc_ids waiting, head first
+    _q_lock = threading.Lock()
+    _q_state = {"current": None, "done": 0, "failed": 0, "durations": [], "worker": None,
+                # Documents the queue gave up on, so they are never re-queued. Without this, a
+                # document whose source file has gone would be re-added by every page view: the
+                # waiting page reloads on "abandoned", the route re-queues on open, and the pair
+                # becomes a retry loop that burns the CPU the queue is trying to ration.
+                "failed_ids": set()}
+
+    def _eta_seconds():
+        """Rough remaining time. Uses THIS box's measured durations once there are any; the seed
+        default is the observed average rather than an invented round number."""
+        d = _q_state["durations"]
+        per = (sum(d) / len(d)) if d else 300.0
+        with _q_lock:
+            pending = len(_q) + (1 if _q_state["current"] is not None else 0)
+        return int(per * pending)
+
+    def _analyse_one(doc_id: int) -> bool:
+        """The same work `/legal/doc/{id}/analyze` does. Shared so the queue and the button cannot
+        drift apart -- two paths to one operation is how one of them quietly stops matching."""
+        row = next((d for d in st.list_documents() if d["id"] == doc_id), None)
+        path = seed_paths.get(row["source"]) if row else None
+        if path is None or not os.path.isfile(path):
+            return False
+        docs, _, full = _parse(path, row["source"])
+        st.save_analysis(doc_id, _analyze(docs, full))
+        return True
+
+    def _drain():
+        """Process the queue until it is empty, then exit. No idle thread at rest: the app is
+        created hundreds of times across the test suite, and a parked worker per app would leak
+        threads for the whole run."""
+        while True:
+            with _q_lock:
+                if not _q:
+                    _q_state["current"] = None
+                    _q_state["worker"] = None
+                    return
+                doc_id = _q.pop(0)
+                _q_state["current"] = doc_id
+            started = time.perf_counter()
+            try:
+                ok = _analyse_one(doc_id)
+                took = time.perf_counter() - started
+                if ok:
+                    _q_state["done"] += 1
+                    _q_state["durations"].append(took)
+                    del _q_state["durations"][:-20]      # recent history only
+                    st.log("analyze", f"doc {doc_id} (очередь, {took:.0f} с)")
+                else:
+                    _q_state["failed"] += 1
+                    _q_state["failed_ids"].add(doc_id)
+                    st.log("analyze_failed", f"doc {doc_id}: исходный файл недоступен")
+            except Exception as ex:                       # one bad document must not stop the rest
+                _q_state["failed"] += 1
+                _q_state["failed_ids"].add(doc_id)
+                st.log("analyze_failed", f"doc {doc_id}: {type(ex).__name__}: {ex}")
+
+    def _ensure_worker():
+        w = _q_state["worker"]
+        if w is None or not w.is_alive():
+            w = threading.Thread(target=_drain, name="legal-analysis", daemon=True)
+            _q_state["worker"] = w
+            w.start()
+
+    def enqueue_analysis(doc_ids, front=False):
+        """Queue documents that have no analysis yet. `front=True` for a document a human is
+        looking at. Returns how many were actually added."""
+        added = 0
+        with _q_lock:
+            for doc_id in doc_ids:
+                if doc_id in _q or doc_id == _q_state["current"]:
+                    if front and doc_id in _q:
+                        _q.remove(doc_id)
+                        _q.insert(0, doc_id)
+                    continue
+                if st.get_analysis(doc_id) is not None or doc_id in _q_state["failed_ids"]:
+                    continue
+                _q.insert(0, doc_id) if front else _q.append(doc_id)
+                added += 1
+        if added:
+            _ensure_worker()
+        return added
+
+    app.state.enqueue_analysis = enqueue_analysis
+
+    def _human_eta(secs):
+        if secs < 90:
+            return "меньше минуты"
+        if secs < 3600:
+            return f"около {round(secs / 60)} мин"
+        return f"около {secs / 3600:.1f} ч".replace(".0 ч", " ч")
+
+    def _queue_sentence(s):
+        """One line a human can act on. A ring that spins with no numbers is worse than none:
+        on a queue measured in hours the reader cannot tell progress from a hang."""
+        if not s["running"]:
+            return "Очередь пуста." if s["done"] else "Анализ ещё не запускался."
+        pos = s["done"] + s["failed"] + 1
+        line = f"Анализ: документ {pos} из {s['total']} · осталось {_human_eta(s['eta_seconds'])}"
+        return line + (f" · не удалось: {s['failed']}" if s["failed"] else "")
+
+    def _queue_status(doc_id=None):
+        with _q_lock:
+            pending, current = len(_q), _q_state["current"]
+        done, failed = _q_state["done"], _q_state["failed"]
+        total = done + failed + pending + (1 if current is not None else 0)
+        s = {"pending": pending, "current": current, "done": done, "failed": failed,
+             "total": total, "eta_seconds": _eta_seconds(),
+             "running": current is not None or pending > 0}
+        s["sentence"] = _queue_sentence(s)
+        if doc_id is not None:
+            # The waiting page asks about ONE document. `ready` also turns True when the queue
+            # gave up on it, so a file whose source vanished cannot leave the reader waiting for
+            # something that will never arrive -- the reloaded page then shows the real state.
+            with _q_lock:
+                queued = doc_id in _q or doc_id == _q_state["current"]
+            s["ready"] = st.get_analysis(doc_id) is not None
+            s["failed_here"] = doc_id in _q_state["failed_ids"]
+            s["abandoned"] = (not s["ready"]) and (not queued)
+        return s
+
     def analyze_and_store(path: str, source: str = None):
         """Parse → analyze → store → index one document. Every step is blocking and CPU-bound, so
         this must NOT be called on the event loop; the upload route hands it to the threadpool.
@@ -440,11 +578,15 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             raise HTTPException(
                 status_code=400,
                 detail=f"не удалось прочитать документ: {type(ex).__name__}") from ex
-        res = _analyze(docs, full)
+        # INDEX now, ANALYSE later. The analysis is 215-379 s on this hardware (measured) and
+        # cannot overlap with another, so doing it inline made an upload hold its HTTP response
+        # for minutes -- the same mistake the old blocking startup scan made, one document at a
+        # time. The document is searchable the moment this returns; the queue fills in the risk
+        # report and the document page shows where it is.
         with ingest_lock:
             doc_id = next((d["id"] for d in st.list_documents() if d["source"] == source), None)
             if doc_id is None:
-                doc_id = st.add_document(res.get("source") or source, res.get("pages", 0))
+                doc_id = st.add_document(source, len(docs))
             else:
                 # Same identity means the same bytes, so the same parts. Drop the superseded ones
                 # instead of indexing this document twice — the seed path does exactly this for a
@@ -452,9 +594,10 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
                 # report).
                 idx.chunks[:] = [c for c in idx.chunks
                                  if (c.ref_id or "").split("#")[0] != source]
-            st.save_analysis(doc_id, res)
-            st.log("analyze", f"{source} -> doc {doc_id}")
+            st.log("upload_indexed", f"{source} -> doc {doc_id}")
             idx.ingest_docs(index_docs)                        # add to the search index
+        # Front of the queue: someone just uploaded this and is looking at it.
+        enqueue_analysis([doc_id], front=True)
         return doc_id
 
     def _intake_target(folder: str) -> str:
@@ -544,6 +687,10 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         result["secs"] = round((datetime.now() - started).total_seconds(), 1)
         st.log("seed", f"{folder}: {result['ingested']} indexed, "
                        f"{len(result['failed'])} failed, {len(result['empty'])} empty")
+        # Everything that arrived without an analysis goes into the background queue. Search is
+        # already live at this point; the queue only fills in the risk reports, one at a time.
+        result["queued"] = enqueue_analysis(
+            [d["id"] for d in st.list_documents() if st.get_analysis(d["id"]) is None])
         app.state.last_seed = result
         return result
 
@@ -896,6 +1043,10 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             fresh = not os.path.exists(dest)
             os.replace(staging, dest)          # atomic, and never over an unrelated document
+            # The background queue re-reads the file when it gets to this document, and it looks
+            # the path up here. Registering ONLY on the seed path left every uploaded document
+            # unanalysable: the worker found no source and marked it permanently failed.
+            seed_paths[source] = dest
         finally:
             _unlink(staging)                   # a no-op once os.replace has moved it
         st.log("upload", source)
@@ -910,12 +1061,78 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
             raise
         return RedirectResponse(f"/legal/doc/{doc_id}", status_code=303)
 
+    @app.get("/legal/analysis/status")
+    def analysis_status(doc: int = None):
+        """Where the background queue is. Polled by the waiting page; also the honest answer to
+        'is this thing doing anything', which a bare spinner cannot give. `?doc=` additionally
+        reports whether THAT document is ready, or was abandoned."""
+        return _queue_status(doc)
+
     @app.get("/legal/doc/{doc_id}", response_class=HTMLResponse)
     def doc(doc_id: int):
         res = st.get_analysis(doc_id)
-        if res is None:
-            return HTMLResponse(_page('<div class="card">Документ не найден. <a href="/">На главную</a></div>'), status_code=404)
-        return HTMLResponse(render_report(res, docx_url=f"/legal/doc/{doc_id}/docx"))
+        if res is not None:
+            return HTMLResponse(render_report(res, docx_url=f"/legal/doc/{doc_id}/docx"))
+
+        row = next((d for d in st.list_documents() if d["id"] == doc_id), None)
+        if row is None:
+            return HTMLResponse(_page('<div class="card">Документ не найден. '
+                                      '<a href="/">На главную</a></div>'), status_code=404)
+
+        # Indexed but not yet analysed. Opening it is the strongest signal we have about what
+        # matters right now, so it goes to the HEAD of the queue. It cannot preempt an inference
+        # already running, so the page says the wait is at most one document rather than implying
+        # it is next this second.
+        source = html.escape(str(row["source"]))
+        if doc_id in _q_state["failed_ids"]:
+            return HTMLResponse(_page(
+                f'<div class="card"><h2>Анализ не выполнен</h2>'
+                f'<div class="muted" style="margin-bottom:12px;">{source}</div>'
+                f'<div>Исходный файл документа недоступен, поэтому отчёт о рисках построить '
+                f'не удалось. Документ остаётся доступным в поиске. Проверьте, что файл на месте '
+                f'в папке архива, и запустите загрузку архива заново.</div>'
+                f'<div style="margin-top:16px;"><a href="/legal/documents">← К списку '
+                f'документов</a></div></div>'), status_code=200)
+        enqueue_analysis([doc_id], front=True)
+        return HTMLResponse(_waiting_page(doc_id, source))
+
+    def _waiting_page(doc_id, source):
+        st_now = _queue_status()
+        return _page(f'''
+          <div class="card" id="wait">
+            <h2>Анализ рисков готовится</h2>
+            <div class="muted" style="margin-bottom:14px;">{source}</div>
+            <div class="ring" role="status" aria-live="polite"></div>
+            <div id="qtext" style="margin-top:14px;">{_queue_sentence(st_now)}</div>
+            <div class="muted" style="margin-top:14px;max-width:620px;">
+              Документ уже <b>доступен в поиске</b> — ждать нужно только отчёт о рисках.
+              Анализ занимает несколько минут на документ и выполняется по одному:
+              одновременный запуск двух анализов недопустим для этой модели.
+              Открытый документ переставлен в начало очереди, но прервать уже идущий анализ нельзя,
+              поэтому ожидание — не более одного документа сверх текущего.
+            </div>
+            <div style="margin-top:16px;"><a href="/legal/documents">← К списку документов</a></div>
+          </div>
+          <script>
+          // Inline on purpose: the appliance is air-gapped and must issue no outbound request.
+          // Polls the queue and swaps one line of text; reloads only when THIS document is ready,
+          // so the page does not blink and the reader does not lose their place.
+          (function () {{
+            function tick() {{
+              fetch('/legal/analysis/status?doc={int(doc_id)}', {{credentials: 'same-origin'}})
+                .then(function (r) {{ return r.json(); }})
+                .then(function (s) {{
+                  var el = document.getElementById('qtext');
+                  if (el) {{ el.textContent = s.sentence || ''; }}
+                  // Reload on `abandoned` too: a document the queue gave up on must show its real
+                  // state instead of spinning for something that will never arrive.
+                  if (s.ready || s.abandoned) {{ location.reload(); }}
+                }})
+                .catch(function () {{ /* a failed poll must not break the page */ }});
+            }}
+            setInterval(tick, 4000);
+          }})();
+          </script>''')
 
     @app.post("/legal/doc/{doc_id}/analyze")
     def analyze_seeded(doc_id: int):
