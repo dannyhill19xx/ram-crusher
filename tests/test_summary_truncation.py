@@ -120,3 +120,48 @@ def test_an_intact_summary_exports_without_a_warning():
                        "summary": "1. Предмет договора. 2. Стоимость."})
     text = "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs)
     assert "оборвана" not in text
+
+
+# ------------------------------------------- a risk line opens with a CLAUSE, not a list index
+
+def test_the_clause_a_risk_refers_to_is_labelled_not_left_as_a_bare_number():
+    """_RISK_SYS asks for "с указанием пункта", so a risk line starts with the clause number. Shown
+    as a bare "6." it reads as a list index, and a report citing clauses 6, 8 and 9 looked like a
+    numbered list missing items 1-5 and 7 -- a user asked what the numbers meant."""
+    html = render_report({"risks": {"flags": [
+        "6. Риск случайной гибели переходит к Лизингополучателю.",
+        "8. Лизингодатель вправе изъять предмет во внесудебном порядке."]}})
+    assert '<span class="cl">п. 6</span>' in html
+    assert '<span class="cl">п. 8</span>' in html
+    assert "<li>6." not in html, "the clause number is still rendered as a bare list index"
+
+
+def test_a_risk_without_a_clause_number_is_left_exactly_as_written():
+    """No clause reference must ever be invented for a line that did not carry one."""
+    html = render_report({"risks": {"flags": ["Договор не содержит условия об ответственности."]}})
+    assert "Договор не содержит условия об ответственности." in html
+    assert 'class="cl"' not in html
+
+
+def test_sub_numbered_and_parenthesised_clause_forms_are_recognised():
+    html = render_report({"risks": {"flags": ["4.1) Неустойка начисляется без ограничения."]}})
+    assert '<span class="cl">п. 4.1</span>' in html
+
+
+def test_an_already_labelled_clause_is_not_doubled():
+    html = render_report({"risks": {"flags": ["п. 7. Автопролонгация без уведомления."]}})
+    assert '<span class="cl">п. 7</span>' in html
+    assert "п. п. 7" not in html
+
+
+def test_a_number_that_is_part_of_the_sentence_is_not_mistaken_for_a_clause():
+    """"2500000 рублей..." must not become "п. 2500000"; the pattern is anchored and bounded."""
+    html = render_report({"risks": {"flags": ["2500000 рублей уплачиваются авансом без обеспечения."]}})
+    assert 'class="cl"' not in html
+    assert "2500000 рублей" in html
+
+
+def test_risk_text_is_still_escaped_after_the_clause_is_split_off():
+    html = render_report({"risks": {"flags": ["6. Условие <script>alert(1)</script> о залоге."]}})
+    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
