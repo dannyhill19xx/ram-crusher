@@ -128,17 +128,27 @@ CLAUSE = ("{i}. Поставщик обязуется передать Поку�
 BIG_DOC = [{"text": CLAUSE.format(i=i), "kind": "supply", "ref_id": f"big.txt#p1.{i}",
             "title": "Договор поставки № 1", "page": 1} for i in range(1, 301)]
 
-# The property under test is BOUNDEDNESS, not speed: a render with 4000 junk query words must
-# cost about what a render with two costs. An absolute second-count measures the RUNNER, not the
-# code. Measured 2026-08-02 on the dev box, the search-screen case took 0.70 s against the old
-# 2.0 s budget -- 2.9x headroom, which a two-core CI runner would eat, turning a real guard into
-# a flaky one. So the guard is a RATIO against a baseline taken on the same machine in the same
-# run, with an absolute floor below which timer noise and warm-up dominate.
+# TWO DIFFERENT GUARDS, because the two routes have different confounds. Getting this wrong once
+# already produced a flaky test (see the search-screen note below), so the distinction is spelled
+# out rather than assumed.
 #
-# It still fails hard on the defect it exists for: the per-word multiplication cost 15.6 s at
-# 1000 words and 64.6 s at 4000 against a ~6 ms baseline -- ratios in the thousands.
+# DOCUMENT VIEW -- a ratio works. `/legal/doc` does no retrieval: the same 300 chunks are rendered
+# whatever the query says, so the ONLY thing a longer query changes is highlighting. A baseline
+# taken on the same machine in the same run is therefore a fair control, and it is machine-
+# independent, which an absolute second-count is not. It fails hard on the defect it exists for:
+# the per-word multiplication cost 15.6 s at 1000 words and 64.6 s at 4000 against a ~6 ms
+# baseline -- ratios in the thousands.
 RENDER_RATIO = 8.0
 RENDER_FLOOR = 0.5      # s; a render this quick is fine regardless of what the baseline was
+
+# SEARCH SCREEN -- NO timing guard at all, deliberately. `/?q=` renders 10 hits rather than 300
+# chunks, so highlighting is a small share of a request dominated by BM25 over the query's terms.
+# Measured 2026-08-02 on the dev box, 2000 junk words: capped 0.516 s, cap removed 0.717 s. A 0.2 s
+# signal under 0.5 s of legitimate retrieval cost cannot be separated by any threshold, and two
+# attempts proved it -- a ratio guard flaked on 2 of 4 runs, and a 3.0 s absolute budget still
+# PASSED with the cap removed. Both read as coverage while detecting nothing. The route is now
+# guarded functionally instead (see test_the_search_screen_applies_the_same_cap).
+
 
 
 def _bounded(secs, base, what):
@@ -185,9 +195,18 @@ def test_the_highlighting_cap_is_disclosed_rather_than_silently_applied():
     TestClient(app).get("/health")
     document = _doc_route(app)
 
-    over = document(src="big.txt", q=_junk(_HIGHLIGHT_MAX_TERMS + 40))
-    assert str(_HIGHLIGHT_MAX_TERMS) in over and str(_HIGHLIGHT_MAX_TERMS + 40) in over, (
-        "the page does not say how many of the query's words were actually highlighted")
+    # Absolute numbers on purpose — see the note in test_the_search_screen_applies_the_same_cap.
+    # Sizing this query as `_HIGHLIGHT_MAX_TERMS + 40` made the expectation move with the constant:
+    # raising the cap to 100000 also grew the query to 100040, the cap still "applied", and the
+    # test stayed green with the protection effectively gone. Verified by doing it.
+    n = 2000
+    over = document(src="big.txt", q=_junk(n))
+    m = re.search(r"Выделено слов запроса:\s*(\d+)\s*из\s*(\d+)", over)
+    assert m, "the page does not say how many of the query's words were actually highlighted"
+    shown, total = int(m.group(1)), int(m.group(2))
+    assert total >= n and shown < 200, (
+        f"disclosed {shown} of {total} highlighted for a {n}-word query; the cap is not bounding "
+        f"the per-chunk work this test exists to bound")
 
     under = document(src="big.txt", q="товар поставщик оплата")
     assert "подсвеч" not in under.lower(), (
@@ -201,18 +220,42 @@ def test_the_cap_keeps_the_terms_the_lawyer_typed_first():
     assert "<mark>Поставщик</mark>" in marked and "<mark>товар</mark>" in marked
 
 
-def test_the_search_screen_is_bounded_too():
-    """/?q= renders 10 hits rather than 300 chunks, but it is the same multiplication."""
+def test_the_search_screen_applies_the_same_cap():
+    """`/?q=` must cap highlighting exactly as `/legal/doc` does.
+
+    Asserted FUNCTIONALLY, not with a stopwatch, and the reason is worth recording. This test used
+    to time the route, which cannot work here: `/?q=` renders 10 hits, not 300 chunks, so the
+    highlight cost is small next to BM25 over the query's terms. Measured 2026-08-02 on the dev
+    box with 2000 junk words -- capped 0.516 s, cap removed 0.717 s. The signal is 0.2 s buried in
+    0.5 s of legitimate retrieval, so no threshold separates them: the version before this one
+    flaked on 2 of 4 runs AND still passed with the cap removed. A timing guard that cannot fail
+    on the defect it names is worse than none, because it reads as coverage.
+
+    The document-view test above is where timing does work (no retrieval, 300 chunks, 1.77 s vs a
+    0.02 s baseline when the cap is gone). Here the checkable property is that the cap applies and
+    is disclosed -- deterministic and machine-independent.
+    """
     app = create_legal_app(stream_fn=lambda s, c, q, m: iter(["ok"]), index=build_index(BIG_DOC))
     TestClient(app).get("/health")
     home = next(r.endpoint for r in app.routes if getattr(r, "path", "") == "/")
 
-    def _timed(q):
-        t = time.perf_counter()
-        home(q=q, kind=[])
-        return time.perf_counter() - t
+    # ABSOLUTE numbers, not `_HIGHLIGHT_MAX_TERMS`. Deriving the expectation from the constant
+    # under test makes the test track the implementation: raising the cap to 100000 raised the
+    # expectation with it and the test stayed green while the defect was fully restored. Verified
+    # by doing exactly that. 2000 is far past any defensible cap, so a disclosure MUST appear.
+    n = 2000
+    over = home(q="товар поставка " + _junk(n), kind=[])
+    m = re.search(r"Выделено слов запроса:\s*(\d+)\s*из\s*(\d+)", over)
+    assert m, (
+        f"a {n}-word query produced no highlight-cap disclosure: `/?q=` is marking every term the "
+        f"URL contains, so the per-word multiplication is reachable here even though "
+        f"`/legal/doc` is protected")
+    shown, total = int(m.group(1)), int(m.group(2))
+    assert total >= n, f"the page under-reports the query it received ({total} < {n})"
+    assert shown < 200, (
+        f"the search screen highlighted {shown} distinct terms of {total}; the cap is not "
+        f"meaningfully bounding the work")
 
-    _timed("товар поставка")                       # warm: first call pays index/tokeniser setup
-    base = _timed("товар поставка")
-    secs = _timed("товар поставка " + _junk(2000))
-    _bounded(secs, base, "/?q= with 2 real terms and 2000 junk words")
+    under = home(q="товар поставка", kind=[])
+    assert "подсвеч" not in under.lower(), (
+        "a query well under the cap must not be told about a cap that did not apply")
