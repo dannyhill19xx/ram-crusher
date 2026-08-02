@@ -31,7 +31,9 @@ def _client(tmp_path):
 
 
 def test_home_renders_upload_and_search(tmp_path):
-    r = _client(tmp_path).get("/")
+    # "/" is now the search-first front door (tests/test_search_ui.py); the upload form and
+    # document list moved to /legal/documents, still fully reachable and linked from "/".
+    r = _client(tmp_path).get("/legal/documents")
     assert r.status_code == 200
     assert "Загрузить договор" in r.text and "Поиск по документам" in r.text
     assert "пока нет документов" in r.text
@@ -50,8 +52,8 @@ def test_upload_analyze_then_report_and_listing(tmp_path):
     docx = client.get("/legal/doc/1/docx")
     assert docx.status_code == 200 and docx.content[:2] == b"PK"      # downloadable .docx
     assert "wordprocessingml" in docx.headers["content-type"]
-    home = client.get("/").text
-    assert "dogovor.txt" in home and "✔" in home       # listed as analyzed
+    docs_page = client.get("/legal/documents").text        # document list moved off "/"
+    assert "dogovor.txt" in docs_page and "✔" in docs_page  # listed as analyzed
 
 
 def test_search_returns_hits_with_citation(tmp_path):
@@ -73,7 +75,8 @@ def test_draft_form_and_generate(tmp_path):
 
 
 def test_home_links_to_draft(tmp_path):
-    assert "/legal/draft" in _client(tmp_path).get("/").text
+    # The draft link lives on the document/upload page now; "/" is the search screen.
+    assert "/legal/draft" in _client(tmp_path).get("/legal/documents").text
 
 
 def test_unknown_doc_is_404(tmp_path):
@@ -96,17 +99,19 @@ def test_preload_seeds_document_report_and_search(tmp_path):
                            upload_dir=str(tmp_path / "up"),
                            preload=[{"source": "seed.pdf", "pages": 2, "result": result, "docs": docs}])
     client = TestClient(app)
-    assert "seed.pdf" in client.get("/").text                       # listed, no model call
+    assert "seed.pdf" in client.get("/legal/documents").text         # listed, no model call
     assert "Отчёт по рискам" in client.get("/legal/doc/1").text      # seeded report
     assert "seed.pdf" in client.get("/legal/search", params={"q": "неустойка"}).text  # indexed
 
 
 def test_folder_intake_scans_new_only(tmp_path):
+    # Startup intake now INDEXES for search instead of running a full model analysis per document
+    # (see webapp.scan_folder and tests/test_archive_seed.py); the counting contract is unchanged.
     folder = tmp_path / "intake"; folder.mkdir()
     (folder / "a.txt").write_text(_CONTRACT, encoding="utf-8")
     (folder / "b.txt").write_text(_CONTRACT, encoding="utf-8")
     app = create_legal_app(_fake, store=LegalStore(str(tmp_path / "l.db")),
                            upload_dir=str(tmp_path / "up"))
-    assert scan_folder(app, str(folder)) == 2         # both analyzed
-    assert scan_folder(app, str(folder)) == 0         # already known -> skipped
+    assert scan_folder(app, str(folder)) == 2         # both indexed
+    assert scan_folder(app, str(folder)) == 0         # unchanged -> skipped
     assert len(app.state.store.list_documents()) == 2

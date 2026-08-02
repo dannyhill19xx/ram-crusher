@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+
+<html lang="ru"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Юридический ассистент - Поиск по архиву</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Source+Serif+4:opsz,wght@8..60,400;600;700&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        primary: "#14243F",
+                        accent: "#B0894F",
+                        bgMain: "#F5F7FA",
+                        riskHigh: "#B23B3B",
+                        riskMedium: "#C98A2E",
+                        info: "#5C6B7F",
+                    },
+                    borderRadius: {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    fontFamily: {
+                        headline: ["\"Source Serif 4\"", "serif"],
+                        display: ["\"Source Serif 4\"", "serif"],
+                        body: ["Inter", "sans-serif"],
+                        label: ["Inter", "sans-serif"]
+                    }
+                },
+            },
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+            vertical-align: middle;
+            font-size: 20px;
+        }
+        .highlight {
+            background-color: rgba(176, 137, 79, 0.2);
+            border-bottom: 2px solid #B0894F;
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 10px;
+        }
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+        }
+    </style>
+</head>
+<body class="bg-bgMain font-body text-primary antialiased">
+<!-- TopNavBar -->
+<header class="fixed top-0 left-0 right-0 h-14 bg-[#14243F] text-white flex justify-between items-center px-4 z-50 border-b border-[#5C6B7F] shadow-sm">
+<div class="flex items-center gap-6">
+<div class="font-headline text-xl font-bold text-white tracking-tight">Юридический ассистент</div>
+<div class="hidden md:flex items-center gap-4 text-sm font-normal text-white/80">
+<a class="text-[#B0894F] border-b-2 border-[#B0894F] pb-1" href="#">Поиск</a>
+<a class="hover:text-white transition-colors" href="#">Мои документы</a>
+<a class="hover:text-white transition-colors" href="#">Задачи</a>
+</div>
+</div>
+<div class="flex items-center gap-4">
+<button class="bg-[#B0894F] text-white px-4 py-1.5 rounded text-sm font-medium hover:bg-[#9a7743] transition-colors flex items-center gap-2">
+<span class="material-symbols-outlined" style="font-size: 18px;">upload_file</span>
+                Загрузить документы
+            </button>
+<div class="flex items-center gap-3 pl-4 border-l border-[#5C6B7F]/50">
+<span class="material-symbols-outlined cursor-pointer hover:text-[#B0894F]">notifications</span>
+<span class="material-symbols-outlined cursor-pointer hover:text-[#B0894F]">settings</span>
+<div class="flex items-center gap-2 ml-2">
+<div class="text-right leading-none">
+<p class="text-xs font-semibold">Иванов И.И.</p>
+<p class="text-[10px] text-white/60">юрист</p>
+</div>
+<div class="w-8 h-8 rounded-full bg-[#B0894F]/20 flex items-center justify-center border border-[#B0894F]/30 overflow-hidden">
+<img class="w-full h-full object-cover" data-alt="A professional headshot of a corporate lawyer in a sharp navy suit, clean-cut with a friendly but serious expression. The lighting is soft and studio-quality, emphasizing a professional workspace environment with blurred legal bookshelves in the background. The color palette is composed of navy blue, deep mahogany, and soft gold accents, matching the premium legal software aesthetic." src="https://lh3.googleusercontent.com/aida-public/AB6AXuBBR84zQBOi3bIwWf56_c5S7ozOcKYY1zt1yHkbypTwtViTpNzCvpIM0wGiQZXqBjatEEauYdc4LBErc6EJG_-4OVFkPggvpf316JkzRsiRXqCuRgw_TCXGL6higTswfiliQsVmDnlDKzAqIhBmiYvMpt7yoWydNuaPOvtrwtz3si_p0N30BnPrMUT9ur1Rgp3PYYTDeBnVZdUGbtQUasrd7DpASg5D0EWhrUpsjtK_fQwbIUaxN3lVwi2NSzjAEdF-zEfnl5jC5-MR"/>
+</div>
+</div>
+</div>
+</div>
+</header>
+<div class="flex pt-14 h-screen overflow-hidden">
+<!-- SideNavBar / Filters -->
+<aside class="w-64 bg-[#F5F7FA] border-r border-[#5C6B7F]/20 flex flex-col overflow-y-auto custom-scrollbar">
+<div class="p-4 border-b border-[#5C6B7F]/10">
+<h2 class="font-headline text-lg text-[#14243F] font-semibold flex items-center gap-2">
+<span class="material-symbols-outlined">filter_list</span>
+                    Фильтры
+                </h2>
+<p class="text-[10px] uppercase tracking-wider text-[#5C6B7F] mt-1">Типы документов</p>
+</div>
+<nav class="flex-1 px-2 py-4 space-y-1">
+<div class="space-y-0.5">
+<!-- Checkbox Item -->
+<label class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[#EAEFF4] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input class="rounded border-[#5C6B7F]/30 text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs text-primary group-hover:text-black">Договор поставки</span>
+</div>
+<span class="text-[10px] tabular-nums text-info bg-white px-1.5 py-0.5 rounded border border-black/5">312</span>
+</label>
+<label class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[#EAEFF4] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input class="rounded border-[#5C6B7F]/30 text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs text-primary group-hover:text-black">Доп. соглашение</span>
+</div>
+<span class="text-[10px] tabular-nums text-info bg-white px-1.5 py-0.5 rounded border border-black/5">208</span>
+</label>
+<label class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[#EAEFF4] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input class="rounded border-[#5C6B7F]/30 text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs text-primary group-hover:text-black">Протокол разногласий</span>
+</div>
+<span class="text-[10px] tabular-nums text-info bg-white px-1.5 py-0.5 rounded border border-black/5">87</span>
+</label>
+<label class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[#EAEFF4] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input class="rounded border-[#5C6B7F]/30 text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs text-primary group-hover:text-black">Претензия</span>
+</div>
+<span class="text-[10px] tabular-nums text-info bg-white px-1.5 py-0.5 rounded border border-black/5">64</span>
+</label>
+<label class="flex items-center justify-between px-2 py-1.5 rounded bg-[#B0894F]/10 border-r-4 border-[#B0894F] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input checked="" class="rounded border-[#B0894F] text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs font-bold text-primary">Договор залога</span>
+</div>
+<span class="text-[10px] tabular-nums text-accent bg-white px-1.5 py-0.5 rounded border border-[#B0894F]/20">33</span>
+</label>
+<!-- More types... -->
+<label class="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[#EAEFF4] cursor-pointer group transition-all">
+<div class="flex items-center gap-2">
+<input class="rounded border-[#5C6B7F]/30 text-accent focus:ring-accent w-3.5 h-3.5" type="checkbox"/>
+<span class="text-xs text-primary group-hover:text-black">Кредитное согл.</span>
+</div>
+<span class="text-[10px] tabular-nums text-info bg-white px-1.5 py-0.5 rounded border border-black/5">41</span>
+</label>
+</div>
+<div class="pt-6 space-y-4">
+<div>
+<p class="text-[10px] uppercase tracking-wider text-[#5C6B7F] mb-2 px-2">Контрагент</p>
+<div class="px-2">
+<input class="w-full text-xs border-[#5C6B7F]/30 rounded focus:border-accent focus:ring-0 px-2 py-1.5" placeholder="Введите название..." type="text"/>
+</div>
+</div>
+<div>
+<p class="text-[10px] uppercase tracking-wider text-[#5C6B7F] mb-2 px-2">Период</p>
+<div class="px-2 space-y-2">
+<input class="w-full text-xs border-[#5C6B7F]/30 rounded focus:border-accent focus:ring-0 px-2 py-1.5" type="date"/>
+<input class="w-full text-xs border-[#5C6B7F]/30 rounded focus:border-accent focus:ring-0 px-2 py-1.5" type="date"/>
+</div>
+</div>
+</div>
+</nav>
+<div class="p-4 border-t border-[#5C6B7F]/10">
+<button class="w-full py-2 border-2 border-dashed border-[#5C6B7F]/30 text-[#5C6B7F] text-xs font-medium rounded hover:border-accent hover:text-accent transition-all flex items-center justify-center gap-1">
+<span class="material-symbols-outlined" style="font-size: 16px;">add</span>
+                    Новый фильтр
+                </button>
+</div>
+</aside>
+<!-- Main Content -->
+<main class="flex-1 flex flex-col h-full bg-white overflow-y-auto custom-scrollbar">
+<!-- Search Block -->
+<div class="sticky top-0 bg-white border-b border-[#5C6B7F]/10 p-6 z-10 shadow-sm">
+<div class="max-w-4xl mx-auto w-full">
+<div class="flex gap-3">
+<div class="relative flex-1">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[#5C6B7F]">search</span>
+<input class="w-full pl-10 pr-4 py-3 border-2 border-primary rounded text-base font-medium focus:ring-0 focus:border-primary shadow-inner" type="text" value="Как мы формулировали залог товаров в обороте?"/>
+</div>
+<button class="bg-primary text-white px-8 py-3 rounded font-semibold hover:bg-black transition-all">Найти</button>
+</div>
+<p class="text-xs text-info mt-2 ml-1">
+                        Поиск по <span class="font-bold tabular-nums">1 248</span> документам архива · ответы со ссылкой на документ и страницу
+                    </p>
+</div>
+</div>
+<!-- Results List -->
+<div class="flex-1 max-w-4xl mx-auto w-full py-6 px-4">
+<!-- Section: Exact Matches -->
+<div class="mb-8">
+<h3 class="text-[10px] font-bold tracking-[0.2em] text-info uppercase mb-4 flex items-center gap-2">
+<span class="w-8 h-px bg-info/20"></span>
+                        Точные совпадения
+                    </h3>
+<div class="space-y-4">
+<!-- Result Card 1 -->
+<article class="p-4 border-l-4 border-accent bg-accent/5 rounded-r-lg group hover:bg-accent/[0.08] transition-colors relative">
+<header class="flex justify-between items-start mb-2">
+<span class="text-[11px] font-medium text-accent tracking-wide uppercase">Договор залога № 88-3/2023 · стр. 2 · п. 1.2</span>
+<span class="text-[10px] tabular-nums text-info/60 italic">14.03.2023</span>
+</header>
+<p class="text-[15px] leading-relaxed text-primary">
+                                Предметом настоящего Договора является <span class="highlight">залог товаров в обороте</span>, принадлежащих Залогодателю на праве собственности. Общая стоимость Предмета залога составляет <span class="tabular-nums font-medium">45 000 000</span> рублей.
+                            </p>
+<footer class="flex justify-end gap-3 mt-3">
+<button class="text-[11px] font-bold text-accent hover:underline flex items-center gap-1">
+<span class="material-symbols-outlined" style="font-size: 14px;">visibility</span> Открыть
+                                </button>
+<button class="text-[11px] font-bold text-accent hover:underline flex items-center gap-1">
+<span class="material-symbols-outlined" style="font-size: 14px;">content_copy</span> Скопировать
+                                </button>
+<button class="text-[11px] font-bold text-primary hover:text-black flex items-center gap-1 bg-white px-2 py-1 rounded shadow-sm border border-black/5">
+<span class="material-symbols-outlined" style="font-size: 14px;">input</span> Вставить в проект
+                                </button>
+</footer>
+</article>
+<!-- Result Card 2 -->
+<article class="p-4 border-l-4 border-accent bg-accent/5 rounded-r-lg group hover:bg-accent/[0.08] transition-colors relative">
+<header class="flex justify-between items-start mb-2">
+<span class="text-[11px] font-medium text-accent tracking-wide uppercase">Договор залога № 04/2022-З · стр. 4 · п. 3.5</span>
+<span class="text-[10px] tabular-nums text-info/60 italic">22.11.2022</span>
+</header>
+<p class="text-[15px] leading-relaxed text-primary">
+                                Залогодатель вправе изменять состав и натуральную форму заложенного имущества (<span class="highlight">залог товаров в обороте</span>), при условии, что их общая стоимость не становится меньше стоимости, указанной в Договоре.
+                            </p>
+<footer class="flex justify-end gap-3 mt-3">
+<button class="text-[11px] font-bold text-accent hover:underline flex items-center gap-1">
+<span class="material-symbols-outlined" style="font-size: 14px;">visibility</span> Открыть
+                                </button>
+<button class="text-[11px] font-bold text-accent hover:underline flex items-center gap-1">
+<span class="material-symbols-outlined" style="font-size: 14px;">content_copy</span> Скопировать
+                                </button>
+<button class="text-[11px] font-bold text-primary hover:text-black flex items-center gap-1 bg-white px-2 py-1 rounded shadow-sm border border-black/5">
+<span class="material-symbols-outlined" style="font-size: 14px;">input</span> Вставить в проект
+                                </button>
+</footer>
+</article>
+</div>
+</div>
+<div class="h-px w-full bg-info/10 my-8"></div>
+<!-- Section: Less Exact Matches -->
+<div>
+<h3 class="text-[10px] font-bold tracking-[0.2em] text-info uppercase mb-4 flex items-center gap-2">
+<span class="w-8 h-px bg-info/20"></span>
+                        Менее точные
+                    </h3>
+<div class="space-y-4">
+<!-- Result Card 3 -->
+<article class="p-4 border border-info/10 bg-white rounded-lg hover:border-accent/40 transition-colors">
+<header class="flex justify-between items-start mb-2">
+<span class="text-[11px] font-medium text-accent tracking-wide uppercase">Доп. соглашение № 1 к ДЗ-14 · стр. 1 · п. 1</span>
+<span class="text-[10px] tabular-nums text-info/60 italic">10.01.2024</span>
+</header>
+<p class="text-[15px] leading-relaxed text-primary/80">
+                                Стороны договорились дополнить Перечень имущества, передаваемого в <span class="highlight">залог</span>. Новые позиции классифицируются как <span class="highlight">товары</span> народного потребления <span class="highlight">в обороте</span>.
+                            </p>
+<footer class="flex justify-end gap-3 mt-3">
+<button class="text-[11px] font-bold text-accent hover:underline">Открыть</button>
+<button class="text-[11px] font-bold text-accent hover:underline">Скопировать</button>
+</footer>
+</article>
+<!-- Result Card 4 -->
+<article class="p-4 border border-info/10 bg-white rounded-lg hover:border-accent/40 transition-colors">
+<header class="flex justify-between items-start mb-2">
+<span class="text-[11px] font-medium text-accent tracking-wide uppercase">Договор залога № 512 · стр. 9 · Приложение 2</span>
+<span class="text-[10px] tabular-nums text-info/60 italic">05.06.2021</span>
+</header>
+<p class="text-[15px] leading-relaxed text-primary/80">
+                                ...требования к учету <span class="highlight">товаров</span>, являющихся предметом залога <span class="highlight">в обороте</span>, включают ведение Книги записи залогов с ежедневным обновлением остатков.
+                            </p>
+<footer class="flex justify-end gap-3 mt-3">
+<button class="text-[11px] font-bold text-accent hover:underline">Открыть</button>
+<button class="text-[11px] font-bold text-accent hover:underline">Скопировать</button>
+</footer>
+</article>
+<!-- Result Card 5 -->
+<article class="p-4 border border-info/10 bg-white rounded-lg hover:border-accent/40 transition-colors">
+<header class="flex justify-between items-start mb-2">
+<span class="text-[11px] font-medium text-accent tracking-wide uppercase">Кредитное соглашение № 19-К · стр. 15 · п. 11.2</span>
+<span class="text-[10px] tabular-nums text-info/60 italic">12.12.2023</span>
+</header>
+<p class="text-[15px] leading-relaxed text-primary/80">
+                                Заемщик обязуется обеспечить предоставление обеспечения в форме <span class="highlight">залога товаров</span>, находящихся <span class="highlight">в обороте</span>, на сумму не менее 120% от суммы транша.
+                            </p>
+<footer class="flex justify-end gap-3 mt-3">
+<button class="text-[11px] font-bold text-accent hover:underline">Открыть</button>
+<button class="text-[11px] font-bold text-accent hover:underline">Скопировать</button>
+</footer>
+</article>
+</div>
+</div>
+</div>
+<!-- Footer -->
+<footer class="py-10 px-6 border-t border-info/5 bg-bgMain mt-auto">
+<div class="max-w-4xl mx-auto text-center">
+<p class="text-[11px] text-info/70 italic leading-relaxed">
+                        Результаты — кандидаты для проверки юристом. Формулировки приведены дословно из архива.<br/>
+                        Интеллектуальная собственность холдинга © 2024.
+                    </p>
+</div>
+</footer>
+</main>
+<!-- Side Panel: Related Docs -->
+<aside class="hidden xl:block w-72 border-l border-[#5C6B7F]/20 bg-white p-4 overflow-y-auto custom-scrollbar">
+<h4 class="text-xs font-bold uppercase tracking-widest text-primary mb-4 flex items-center gap-2">
+<span class="material-symbols-outlined" style="font-size: 18px;">auto_awesome</span>
+                Похожие документы
+            </h4>
+<div class="space-y-3">
+<div class="p-3 border border-info/10 rounded hover:bg-bgMain cursor-pointer transition-colors">
+<p class="text-[10px] font-bold text-accent mb-1 uppercase tracking-tighter">Мастер-договор залога</p>
+<p class="text-xs text-primary font-medium line-clamp-2">Типовая форма для кредитных линий 2023-2024 гг.</p>
+<p class="text-[10px] text-info mt-2">v. 4.2 · обновлен вчера</p>
+</div>
+<div class="p-3 border border-info/10 rounded hover:bg-bgMain cursor-pointer transition-colors">
+<p class="text-[10px] font-bold text-accent mb-1 uppercase tracking-tighter">Методические указания</p>
+<p class="text-xs text-primary font-medium line-clamp-2">Риски залога товаров в обороте: судебная практика</p>
+<p class="text-[10px] text-info mt-2">PDF · 1.4 MB</p>
+</div>
+<div class="p-3 border border-info/10 rounded hover:bg-bgMain cursor-pointer transition-colors">
+<p class="text-[10px] font-bold text-accent mb-1 uppercase tracking-tighter">Архив сделок ООО "Альфа"</p>
+<p class="text-xs text-primary font-medium line-clamp-2">Все договоры залога за 2022 год</p>
+<p class="text-[10px] text-info mt-2">12 документов</p>
+</div>
+</div>
+<div class="mt-6 p-4 bg-primary rounded-lg text-white">
+<p class="text-[11px] font-semibold mb-2 opacity-80 uppercase tracking-wider">AI Ассистент</p>
+<p class="text-xs leading-relaxed mb-3">Сформулировать новый пункт о залоге на основе выбранных примеров?</p>
+<button class="w-full bg-[#B0894F] text-white py-1.5 rounded text-[11px] font-bold hover:bg-[#9a7743] transition-all">
+                    Сгенерировать проект
+                </button>
+</div>
+</aside>
+</div>
+<!-- Micro-interaction script -->
+<script>
+        document.querySelectorAll('article').forEach(card => {
+            card.addEventListener('mouseenter', () => {
+                card.style.transform = 'translateX(4px)';
+                card.style.transition = 'transform 0.2s ease-out';
+            });
+            card.addEventListener('mouseleave', () => {
+                card.style.transform = 'translateX(0)';
+            });
+        });
+
+        // Animation for highlight appearance
+        const highlights = document.querySelectorAll('.highlight');
+        highlights.forEach((h, i) => {
+            h.style.opacity = '0';
+            setTimeout(() => {
+                h.style.opacity = '1';
+                h.style.transition = 'opacity 0.5s ease-in';
+            }, 100 * i);
+        });
+    </script>
+</body></html>

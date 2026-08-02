@@ -33,12 +33,42 @@ numbered document, so unstructured or short input keeps its current behaviour ex
 anchor is applied ONLY when the text was actually split — a document that stays whole already
 states its own identity, so anchoring it would just duplicate its opening line and inflate BM25
 term frequencies (measured on the club corpus, whose documents already start with an ETL anchor).
+
+The anchor is a RETRIEVAL device and nothing else. `structure_split_pairs` therefore hands back
+TWO strings per part — the anchored text to index, and the part's own words to quote — because
+until 2026-08-01 the anchored string only ever entered an LLM prompt, and the moment it was put
+on screen and exported into a DOCX as archive wording it became a forgery. See that function.
 """
 import re
 
+_CLAUSE_NUMBER = r"\d{1,3}(?:\.\d{1,2})?"        # "4" or "4.1"; never "4.1.1"
+_CLAUSE_INT = r"\d{1,3}"                         # the same, without a sub-number
 # A clause opener: "1. ", "12. ", "1.1 " at a line start or after whitespace. Deliberately narrow —
 # a looser pattern splits on decimals inside amounts ("0.05") and enumerations inside a sentence.
-_CLAUSE_START = re.compile(r"(?=(?:^|\s)\d{1,3}(?:\.\d{1,2})?\.\s)")
+_CLAUSE_START = re.compile(rf"(?=(?:^|\s){_CLAUSE_NUMBER}\.\s)")
+# Citation path. Two contexts admit a clause opener, and the split between them is the whole
+# subtlety -- altering _CLAUSE_START instead would silently invalidate the measured 0.812
+# grounding figure, so the two patterns share _CLAUSE_NUMBER and differ only on context:
+#
+#   1. SENTENCE START (after ., !, ?, or newline): any form, including the sub-numbered "4.1.".
+#   2. AFTER PLAIN WHITESPACE: the INTEGER form only ("1.", "12."), and only when the whole
+#      whitespace-delimited token is 1-3 digits plus a dot.
+#
+# Why (2) exists: a real extracted PDF's heading line carries no terminating punctuation, so the
+# normal document shape is "ДОГОВОР ПОСТАВКИ № 44/2026 г. Москва 1. Поставщик...". Clause 1 there
+# follows a WORD, so a sentence-boundary-only rule dropped it from the citation while it stayed
+# visibly the first line of the body -- the worst failure mode in a product whose pitch is
+# verbatim citation, and one that commit cce45c9 only patched for the narrower case of a part
+# that begins directly with "1.".
+# Why (2) is restricted to the integer form: the reason the sentence rule was introduced at all is
+# a PRICE mid-sentence -- "Цена товара 100.50. Доставка" is shaped exactly like sub-clause 100.50.
+# That shape always has a fractional part, so gating only the sub-numbered form on a sentence
+# boundary keeps the price rejected while letting the heading case through. Accepted residue: a
+# bare integer of at most three digits immediately followed by ". " mid-sentence ("Итого 100.
+# Далее") still reads as a clause; a four-digit amount ("5000. ") does not, because \d{1,3} cannot
+# consume it and the lookbehind forbids starting inside a number.
+_CLAUSE_CITE = re.compile(
+    rf"(?:(?:^|[.!?]\s|\n)\s*({_CLAUSE_NUMBER})|(?<![^\s])({_CLAUSE_INT}))\.\s")
 _MONEY = re.compile(r"\b\d{4,}\s*(?:руб|рубл|₽|USD|EUR)", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
@@ -52,6 +82,24 @@ def find_clauses(text):
     """Split `text` on its numbered-clause boundaries. Returns [] when it is not numbered."""
     parts = [p.strip() for p in _CLAUSE_START.split(text or "") if p.strip()]
     return parts if len(parts) >= MIN_CLAUSES else []
+
+
+def clause_numbers_in(text):
+    """The numbered clauses present in `text`, in order of appearance, as strings ("4", "4.1").
+
+    Kept separate from find_clauses because the CITATION needs the numbers while the SPLITTER
+    needs the text. A sub-numbered clause ("4.1.") must START A SENTENCE, which rejects a price
+    mid-sentence ("Цена 100.50."); a plain integer clause ("1.") is also accepted after ordinary
+    whitespace, which is how an unterminated heading line's first clause gets cited. See
+    _CLAUSE_CITE for why the two forms are treated differently.
+
+    ORDER OF APPEARANCE, not numeric order: a caller rendering a RANGE from these must order its
+    own endpoints, because a page holding an annex restarts the numbering and a part can straddle
+    the restart ("14" then "1").
+    """
+    if not text:
+        return []
+    return [m.group(1) or m.group(2) for m in _CLAUSE_CITE.finditer(text)]
 
 
 def anchor_parts(text, title=None, max_words=ANCHOR_WORDS):
@@ -80,8 +128,40 @@ def structure_split(text, title=None, max_words=MAX_WORDS, min_words=MIN_WORDS,
                     anchor=True):
     """[part, ...] for a long numbered document, or None when the text should be left alone.
 
+    The parts are the ANCHORED, indexable strings — byte-for-byte what this function has always
+    returned. A caller that also needs to quote the document to a human wants
+    `structure_split_pairs`, which returns the un-anchored half alongside.
+
     Returning None rather than a one-element list is deliberate: it lets the caller keep its
     existing path byte-for-byte instead of routing unstructured text through new code.
+    """
+    pairs = structure_split_pairs(text, title, max_words, min_words, anchor)
+    return None if pairs is None else [indexed for indexed, _quote in pairs]
+
+
+def structure_split_pairs(text, title=None, max_words=MAX_WORDS, min_words=MIN_WORDS,
+                          anchor=True):
+    """[(indexed, quote), ...] for a long numbered document, or None to leave the text alone.
+
+    Two strings per part, because they answer different questions and stopped being the same
+    string on 2026-08-01:
+
+    - `indexed` — the part with the identity anchor welded on. This is what BM25 sees and scores,
+      and it is exactly the artefact the 0.812 grounding figure in the module docstring was
+      measured on. Nothing about it changed.
+    - `quote` — the part alone: the document's OWN words, no title, no injected sentence.
+
+    They were allowed to be one string for as long as the anchored text only ever entered an LLM
+    prompt, where a situating prefix is a help and no one claims it is a citation. The moment it
+    was shown to a lawyer and exported into a DOCX as archive wording, it became a forgery:
+    `anchor_parts` picks `ident` = the sentence carrying a currency amount, and in a contract that
+    sentence IS one of the clauses, so a part cited «п. 8–11» was quoted to the user opening with
+    clause 2's price wording. Pasting that into a real contract inserts a clause the source does
+    not contain.
+
+    Splitting the string is also what makes the citation honest: clause numbers taken from
+    `indexed` are read off a string whose first sentence came from somewhere else in the document,
+    while clause numbers taken from `quote` describe the words actually on screen.
     """
     text = (text or "").strip()
     if not text or len(text.split()) < min_words:
@@ -103,7 +183,7 @@ def structure_split(text, title=None, max_words=MAX_WORDS, min_words=MIN_WORDS,
         return None                      # nothing was gained; let the caller keep the whole text
 
     if not anchor:
-        return merged
+        return [(p, p) for p in merged]
     head, ident = anchor_parts(text, title)
     # A part that already opens with the identifier (the first part normally does) gets only the
     # head, so the identity is stated once per part and never duplicated. Comparing against the
@@ -117,6 +197,15 @@ def structure_split(text, title=None, max_words=MAX_WORDS, min_words=MIN_WORDS,
     out = []
     for p in merged:
         already = bool(probe) and probe in p.lower()
-        prefix = head if already else " ".join(x for x in (head and f"{head}.", ident) if x)
-        out.append(f"{prefix} {p}".strip() if prefix else p)
+        # The trailing "." on the bare head is load-bearing, not cosmetic: a continuation-page
+        # part starts directly at a clause ("1. Предметом..."), and _CLAUSE_CITE only recognizes
+        # a clause number that STARTS A SENTENCE. "scan_002.pdf 1. Предметом" has no sentence
+        # boundary before "1." (a word followed by a space), so clause 1 silently vanished from
+        # the citation while still being visibly the first line of the part on screen -- the worst
+        # failure mode in a product whose pitch is verbatim citation. "scan_002.pdf. 1. Предметом"
+        # gives clause 1 a real sentence boundary to start from, exactly like every other anchor.
+        prefix = f"{head}." if already else " ".join(x for x in (head and f"{head}.", ident) if x)
+        # `p` is the quotation precisely BECAUSE it is everything the prefix is not: whatever the
+        # anchor added to make the part findable is exactly what the archive did not say here.
+        out.append((f"{prefix} {p}".strip() if prefix else p, p))
     return out

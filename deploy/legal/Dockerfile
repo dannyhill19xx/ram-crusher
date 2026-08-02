@@ -11,7 +11,23 @@ COPY deploy/legal/requirements-legal.txt /app/requirements-legal.txt
 ENV FORCE_CMAKE=1 \
     CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=ON -DGGML_AVX512_VNNI=ON -DGGML_AVX512_BF16=ON"
 RUN pip install --no-cache-dir -r requirements-legal.txt --no-binary llama-cpp-python
-RUN python -c "import llama_cpp; s=llama_cpp.llama_print_system_info(); s=s.decode() if isinstance(s,bytes) else s; assert 'AVX512 = 1' in s, 'AVX-512 NOT enabled: '+s; print('AVX-512 build OK')"
+# Report the SIMD the build actually compiled in, and fail only if the operator demanded AVX-512.
+#
+# This used to `assert 'AVX512 = 1'` unconditionally, which turned a performance preference into a
+# deployment blocker: the image would not build at all on hardware without AVX-512 — most pre-Zen4
+# AMD, older Xeon E5, and many cloud instance types. Measured on the dev box, AVX-512 is worth
+# +33% prefill and −4% decode (docs/optimization/2026-07-29-avx512-and-budget.md): substantial,
+# and not a functional requirement. A customer with an AVX2-only server should get a working
+# appliance and a warning, not a failed build.
+ARG REQUIRE_AVX512=0
+RUN python -c "\
+import os, sys, llama_cpp; \
+s = llama_cpp.llama_print_system_info(); s = s.decode() if isinstance(s, bytes) else s; \
+has = 'AVX512 = 1' in s; \
+print('[build] llama.cpp SIMD:', s.strip()); \
+print('[build] AVX-512:', 'enabled' if has else 'NOT available - expect ~33%% slower prefill'); \
+sys.exit(0 if has or os.environ.get('REQUIRE_AVX512') != '1' else 'AVX-512 required but not available')\
+"
 
 COPY ramcrusher /app/ramcrusher
 COPY calc /app/calc
