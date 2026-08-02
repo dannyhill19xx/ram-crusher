@@ -322,6 +322,41 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
     silently removed the appliance's ability to refuse a query (ТКП §7).
     """
     app = FastAPI(title="Legal appliance")
+
+    # ONE model call at a time, enforced at the factory boundary rather than per route.
+    #
+    # `llama_cpp.Llama` is not thread-safe: one object, one shared scratch buffer. Moving the
+    # upload analysis to `run_in_threadpool` (the right fix for a 4 MB upload freezing the event
+    # loop for 152 s) made concurrent entry into that object possible for the first time, and
+    # nothing serialised it. Reproduced 2026-08-02 on the running appliance: two analyses fired
+    # one second apart killed the process outright -- both connections dropped, exit code 139
+    # (SIGSEGV). An earlier occurrence under a real user surfaced as the gentler
+    # `GGML_ASSERT(src1_ptr + src1_col_stride * nrows <= params->wdata + params->wsize) failed`
+    # in ggml-cpu/repack.cpp. Different symptom, same cause. On a SHARED team appliance this is
+    # not an edge case: it is two lawyers working at the same time.
+    #
+    # Wrapped here, at the single point every route receives the model through, because the
+    # alternative -- remembering a lock at each of the three call sites -- is exactly the shape
+    # of guarantee this codebase has already broken once by adding a route later.
+    #
+    # Materialising with list() instead of `yield from` is deliberate: no route streams model
+    # output to the client (checked -- there is no StreamingResponse), outputs are capped at a
+    # few hundred tokens, and a generator would release the lock only when exhausted or garbage
+    # collected, which is not a guarantee. This keeps the lock's lifetime exactly the call.
+    #
+    # This does NOT put the block back on the event loop: the caller is already in a threadpool
+    # worker, so a second request waits in its own thread and /health stays responsive.
+    model_lock = threading.Lock()
+    _raw_stream_fn = stream_fn
+
+    def stream_fn(system, context, question, max_tokens):      # noqa: F811 - deliberate shadow
+        with model_lock:
+            return list(_raw_stream_fn(system, context, question, max_tokens))
+
+    # Exposed so the guarantee is testable from outside without driving a real 300 s inference,
+    # and so a future route reaches the model through the serialised wrapper by default.
+    app.state.stream_fn = stream_fn
+
     # users: {username:(password,role)}; a bare password maps to one 'user' (role lawyer); else open.
     _users = dict(users) if users else ({"user": (password, "lawyer")} if password else {})
     auth = Auth(_users, secret)
