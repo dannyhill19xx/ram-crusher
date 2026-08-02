@@ -2,7 +2,12 @@
 Faithful to the pipeline output — no invented content. Pure function (testable); the CLI writes it
 to disk and headless Chrome turns it into a screenshot/PDF."""
 import html
+import re
 from typing import Optional
+
+# The only Markdown the summary prompt provokes: bold section headings. Non-greedy and
+# single-line so a stray pair of asterisks cannot swallow the rest of the summary.
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 _FIELD_RU = {"тип_договора": "Тип договора", "стороны": "Стороны", "предмет": "Предмет",
              "сумма": "Сумма", "срок": "Срок", "ответственность": "Ответственность",
@@ -50,7 +55,19 @@ def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -
     issue_items = "".join(f"<li>{html.escape(str(i))}</li>" for i in issues) or "<li class='empty'>—</li>"
     summary_html = ""
     if show_summary and summary:
-        body = html.escape(summary).replace("\n", "<br>")
+        # ESCAPE FIRST, then re-introduce the only markup the model actually emits. The model
+        # writes Markdown bold for its section headings ("**Стороны:**") and the page used to
+        # print the asterisks verbatim. Converting on the ESCAPED string is safe: `_BOLD` matches
+        # only literal asterisks, and anything the document itself contained is already inert.
+        body = _BOLD.sub(r"<b>\1</b>", html.escape(summary)).replace("\n", "<br>")
+        # A summary that stopped on its token ceiling ends mid-sentence -- measured: "...только с
+        # согласия Заказчика.\n8. Зак". Rendering that as if it were the whole document's summary
+        # is the same failure as a citation naming a clause the text does not contain, so it is
+        # labelled rather than silently shown. `summary_truncated` is False unless the analysis
+        # was given a token counter, so this never guesses.
+        if d.get("summary_truncated"):
+            body += ('<div class="cut">Выжимка оборвана: достигнут предел длины ответа модели. '
+                     'Ниже приведено не всё содержание документа — сверьтесь с оригиналом.</div>')
         summary_html = f'<div class="col span"><h2>Выжимка по документу</h2><div class="sum">{body}</div></div>'
 
     doc = html.escape(str(d.get("source", "—")))
@@ -77,6 +94,8 @@ def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -
     .issues li{{font-size:13.5px;line-height:1.4;padding:8px 0 8px 22px;position:relative;color:#4a5566;border-bottom:1px solid var(--line);}}
     .issues li::before{{content:"\\2696";position:absolute;left:0;top:7px;color:var(--slate);}}
     .ok{{color:var(--green);font-weight:600;}} .sum{{font-size:13.5px;line-height:1.5;color:#33404f;}}
+    .cut{{margin-top:10px;padding:8px 12px;border-left:3px solid var(--amber,#c98a2e);
+          background:#fdf6e8;color:#7a5a17;font-size:12.5px;}}
     .foot{{background:var(--mist);padding:16px 40px;font-size:12.5px;color:var(--slate);border-top:1px solid var(--line);}}
     .tag{{display:inline-block;background:#eaeef3;color:var(--slate);border-radius:4px;padding:2px 8px;font-size:11px;margin-left:8px;}}
     .bar{{display:flex;justify-content:flex-end;gap:12px;padding:12px 34px;background:#fff;border-bottom:1px solid var(--line);}}
