@@ -9,6 +9,24 @@ from typing import Optional
 # single-line so a stray pair of asterisks cannot swallow the rest of the summary.
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
+# A risk line opens with the clause it refers to, because _RISK_SYS asks for one ("с указанием
+# пункта"). Rendered as a bare "6." it read as a LIST INDEX, so a report showing clauses 6, 8 and 9
+# looked like a numbered list with items 1-5 and 7 missing -- a user asked what the numbers meant
+# and where they came from, which is the correct reaction to that page. Labelling it "п. 6" says
+# what it is. Anchored and narrow: a line that does not start with a clause number is left alone
+# rather than having one invented for it.
+_CLAUSE_LEAD = re.compile(r"^(?:п\.?\s*)?(\d{1,3}(?:\.\d{1,3})?)\s*[.)]\s+(?=\S)")
+
+
+def _risk_item(line: str) -> str:
+    """One risk, with its clause reference told apart from its text."""
+    m = _CLAUSE_LEAD.match(line)
+    if not m:
+        return f"<li>{html.escape(line)}</li>"
+    rest = line[m.end():]
+    return (f'<li><span class="cl">п. {html.escape(m.group(1))}</span>'
+            f'{html.escape(rest)}</li>')
+
 _FIELD_RU = {"тип_договора": "Тип договора", "стороны": "Стороны", "предмет": "Предмет",
              "сумма": "Сумма", "срок": "Срок", "ответственность": "Ответственность",
              "обеспечение": "Обеспечение", "расторжение": "Расторжение"}
@@ -48,11 +66,11 @@ def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -
     card_rows = "".join(
         f'<tr><td class="k">{_FIELD_RU.get(k, k)}</td><td>{_val(card.get(k))}</td></tr>'
         for k in _FIELD_RU if k in card)
-    flag_items = "".join(f"<li>{html.escape(str(f))}</li>" for f in flags) or "<li class='empty'>—</li>"
+    flag_items = "".join(_risk_item(str(f)) for f in flags) or "<li class='empty'>—</li>"
     miss_chips = "".join(f'<span class="chip">{html.escape(str(m))}</span>' for m in missing) or "—"
     broken_chips = ("".join(f'<span class="chip bad">п. {html.escape(str(b))}</span>' for b in broken)
                     or '<span class="ok">не найдено</span>')
-    issue_items = "".join(f"<li>{html.escape(str(i))}</li>" for i in issues) or "<li class='empty'>—</li>"
+    issue_items = "".join(_risk_item(str(i)) for i in issues) or "<li class='empty'>—</li>"
     summary_html = ""
     if show_summary and summary:
         # ESCAPE FIRST, then re-introduce the only markup the model actually emits. The model
@@ -94,6 +112,8 @@ def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -
     .issues li{{font-size:13.5px;line-height:1.4;padding:8px 0 8px 22px;position:relative;color:#4a5566;border-bottom:1px solid var(--line);}}
     .issues li::before{{content:"\\2696";position:absolute;left:0;top:7px;color:var(--slate);}}
     .ok{{color:var(--green);font-weight:600;}} .sum{{font-size:13.5px;line-height:1.5;color:#33404f;}}
+    .cl{{display:inline-block;margin-right:8px;padding:1px 7px;border-radius:3px;
+         background:#eef1f5;color:var(--navy,#14243f);font-weight:600;font-size:12px;}}
     .cut{{margin-top:10px;padding:8px 12px;border-left:3px solid var(--amber,#c98a2e);
           background:#fdf6e8;color:#7a5a17;font-size:12.5px;}}
     .foot{{background:var(--mist);padding:16px 40px;font-size:12.5px;color:var(--slate);border-top:1px solid var(--line);}}
