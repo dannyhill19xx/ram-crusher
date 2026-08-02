@@ -238,19 +238,48 @@ def test_an_upload_at_the_cap_is_still_accepted(tmp_path):
 
 
 HEALTH_BUDGET = 0.5     # s. Baseline is ~2 ms; the Docker HEALTHCHECK timeout is 5 s.
-UPLOAD_WORK = 2.0       # s of blocking CPU the fake model spends inside the upload.
+UPLOAD_WORK = 2.0       # s of blocking CPU the fake model spends inside an analysis.
 
 
-def test_health_stays_responsive_while_an_upload_is_being_analysed(tmp_path):
-    """The reproduction, as a test: one event loop, an upload in flight, and `/health` measured.
+def test_an_upload_returns_without_waiting_for_the_model(tmp_path):
+    """Restated 2026-08-02, after the analysis moved into a background queue.
 
-    A blocking `stream_fn` stands in for the real model pass (minutes of CPU on this box). If the
-    analysis runs on the event loop, `/health` cannot be served until the upload finishes; if it
-    runs in the threadpool, `/health` answers in milliseconds while the upload is still going.
-    Driven through httpx's ASGI transport on ONE anyio event loop -- two TestClients would each
-    spin up their own loop and could not observe the blocking at all.
+    This test used to prove the analysis ran in the THREADPOOL rather than on the event loop, by
+    showing the upload took >= 2 s while /health stayed fast. Its own vacuity guard caught the
+    change: the upload now returns in ~35 ms because it no longer analyses at all -- it indexes,
+    queues, and answers. That is strictly stronger than what was being asserted, so the assertion
+    is inverted rather than deleted: an upload must NOT take model time.
+
+    The long work still exists; it is just behind the queue now, and the test below covers it.
     """
     def slow_model(system, context, question, max_tokens):
+        time.sleep(UPLOAD_WORK)
+        yield "ok"
+
+    app = _app(tmp_path, stream_fn=slow_model)
+    c = TestClient(app)
+    t = time.perf_counter()
+    r = _upload(c, NAME, MAZUT)
+    secs = time.perf_counter() - t
+    assert r.status_code == 200
+    assert secs < UPLOAD_WORK / 2, (
+        f"the upload took {secs:.2f} s: it is waiting for the model instead of queueing the "
+        f"analysis, which is how a 4 MB upload used to freeze the appliance for 152 s")
+    assert c.get("/", params={"q": "мазут"}).status_code == 200, (
+        "search must work the moment indexing finishes, whatever the queue is doing")
+
+
+def test_health_stays_responsive_while_the_queue_analyses(tmp_path):
+    """One event loop, the background worker chewing on a document, and `/health` measured.
+
+    The blocking `stream_fn` stands in for the real pass (215-379 s on this box, measured). The
+    worker is a plain thread, so the loop must stay free; if analysis ever creeps back onto it,
+    the Docker HEALTHCHECK (5 s timeout, 3 retries) flaps on every ordinary document.
+    """
+    started = threading.Event()
+
+    def slow_model(system, context, question, max_tokens):
+        started.set()
         time.sleep(UPLOAD_WORK)
         yield "ok"
 
@@ -261,31 +290,22 @@ def test_health_stays_responsive_while_an_upload_is_being_analysed(tmp_path):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://appliance",
                                      follow_redirects=True) as ac:
-            async with anyio.create_task_group() as tg:
-                async def do_upload():
-                    t = time.perf_counter()
-                    r = await ac.post("/legal/analyze",
-                                      files={"file": (NAME, MAZUT.encode("utf-8"), "text/plain")},
-                                      timeout=120)
-                    result["upload"] = (r.status_code, time.perf_counter() - t)
-
-                tg.start_soon(do_upload)
-                await anyio.sleep(0.3)              # let the analysis get going
-                worst = 0.0
-                for _ in range(5):
-                    t = time.perf_counter()
-                    r = await ac.get("/health", timeout=120)
-                    worst = max(worst, time.perf_counter() - t)
-                    assert r.status_code == 200
-                    await anyio.sleep(0.05)
-                result["worst_health"] = worst
+            r = await ac.post("/legal/analyze",
+                              files={"file": (NAME, MAZUT.encode("utf-8"), "text/plain")},
+                              timeout=120)
+            assert r.status_code == 200
+            assert started.wait(timeout=10), (
+                "the queue never reached the model -- this test would pass vacuously")
+            worst = 0.0
+            for _ in range(5):
+                t = time.perf_counter()
+                h = await ac.get("/health", timeout=120)
+                worst = max(worst, time.perf_counter() - t)
+                assert h.status_code == 200
+                await anyio.sleep(0.05)
+            result["worst_health"] = worst
 
     anyio.run(scenario)
-    code, upload_secs = result["upload"]
-    assert code == 200
-    assert upload_secs >= UPLOAD_WORK, (
-        "the fake model did not actually block for the intended duration -- this test would pass "
-        "vacuously")
     assert result["worst_health"] < HEALTH_BUDGET, (
-        f"/health took {result['worst_health']:.2f} s while an upload was being analysed "
-        f"(baseline ~0.002 s): the blocking work is still on the event loop")
+        f"/health took {result['worst_health']:.2f} s while the queue was analysing "
+        f"(baseline ~0.002 s): the blocking work is back on the event loop")
