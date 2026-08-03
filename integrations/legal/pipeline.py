@@ -9,7 +9,9 @@ FULL text (cheap substring search), so a real protective-clause gap is caught re
 from typing import Callable, List, Union
 
 from service.documents import ingest_document
+from service.structure import clause_bodies
 from service.summarize import map_reduce_summarize
+from integrations.legal.citation import verified_clause
 from integrations.legal.contracts import build_card, extract_contract, missing_protections, risk_flags
 
 # A single extraction/risk prompt reads the FULL text when it fits this many chars (~one prompt);
@@ -48,7 +50,15 @@ def analyze_document(source: Union[str, List[dict]], stream_fn: Callable, *,
     analysis_basis = full_text if len(full_text) <= _EXTRACT_BOUND else (summary or full_text[:_EXTRACT_BOUND])
 
     card = build_card(extract_contract(stream_fn, analysis_basis), source=src)
-    risks = {"flags": risk_flags(stream_fn, analysis_basis),
+    flags = risk_flags(stream_fn, analysis_basis)
+    # VERIFY every clause a risk line cites against the clause's own text, here, where the
+    # document is in hand. A renderer sees only "1. ..." and cannot tell a clause reference from
+    # a list index; measured 2026-08-03, one model numbered its output list while the wording came
+    # from entirely different clauses, and all four citations shown were wrong. Keyed by line text
+    # so later de-duplication cannot slide the numbers onto the wrong lines.
+    bodies = clause_bodies(full_text)
+    risks = {"flags": flags,
+             "flag_clauses": {f: verified_clause(f, bodies) for f in flags},
              "missing_protections": missing_protections(full_text)}  # deterministic over ALL pages
     return {"card": card, "risks": risks, "summary": summary,
             "source": src, "pages": docs[-1].get("page", 0),
