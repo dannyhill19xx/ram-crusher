@@ -38,7 +38,7 @@ def _collect(args):
         "fingerprint_key": fingerprint.comparable_key(fp),
         "config": {"repeats": args.repeats, "model": args.model, "threads": args.threads,
                    "ctx_tokens": args.ctx_tokens, "gen_tokens": args.gen_tokens,
-                   "hybrid": args.hybrid},
+                   "hybrid": args.hybrid, "engine": args.engine},
         "suites": {},
         "errors": {},
     }
@@ -78,7 +78,8 @@ def _run_suites(record, wanted, args):
             elif name == "gen":
                 record["suites"][name] = suites.run_gen(
                     args.model, ctx_tokens=args.ctx_tokens, gen_tokens=args.gen_tokens,
-                    threads=args.threads, repeats=args.repeats)
+                    threads=args.threads, repeats=args.repeats, engine=args.engine,
+                    llama_bench_bin=args.llama_bench_bin, extra_args=args.native_arg)
             elif name == "e2e":
                 record["suites"][name] = suites.run_e2e(
                     args.model, repeats=args.repeats, threads=args.threads)
@@ -223,6 +224,18 @@ def build_parser():
     run.add_argument("--gen-tokens", dest="gen_tokens", type=int, default=32)
     run.add_argument("--threads", type=int, default=None)
     run.add_argument("--hybrid", action="store_true", help="retrieval: add the dense retriever")
+    run.add_argument("--engine", default="python", choices=("python", "native"),
+                     help="gen suite engine: 'python' drives llama-cpp-python (AVX2 pip "
+                          "wheel), 'native' shells out to the official llama-bench binary "
+                          "(icelake-dispatched on this CPU). Different engines are recorded "
+                          "as different configs so a python baseline never silently gets "
+                          "compared to a native run.")
+    run.add_argument("--llama-bench-bin", dest="llama_bench_bin", default=None,
+                     help="path or command for the llama-bench binary; overrides "
+                          "$LLAMA_BENCH_BIN and the built-in hint list")
+    run.add_argument("--native-arg", dest="native_arg", action="append", default=[],
+                     help="extra arg passed verbatim to llama-bench (repeat for multiple, "
+                          "e.g. --native-arg -fa --native-arg on)")
     run.add_argument("--pin", action="store_true", help="pin this record as the new baseline")
     run.add_argument("--tolerance", type=float, default=store.DEFAULT_TOLERANCE)
     run.add_argument("--no-wait", dest="no_wait", action="store_true",

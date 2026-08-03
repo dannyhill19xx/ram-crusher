@@ -182,8 +182,12 @@ def test_a_different_model_is_not_a_speedup():
 
 
 def test_config_key_tolerates_a_record_without_config():
-    assert store.config_key({}) == {k: None for k in store.COMPARABLE_CONFIG_KEYS}
-    assert store.config_key(None) == {k: None for k in store.COMPARABLE_CONFIG_KEYS}
+    # `engine` is deliberately not None -- see store.config_key: a record predating the
+    # native backend implicitly ran the only engine that existed, so it must compare cleanly
+    # to a modern engine="python" record instead of reading as incomparable.
+    expected = {k: None for k in store.COMPARABLE_CONFIG_KEYS} | {"engine": "python"}
+    assert store.config_key({}) == expected
+    assert store.config_key(None) == expected
 
 
 def test_comparable_key_excludes_commit_and_packages():
