@@ -5,26 +5,34 @@ import html
 import re
 from typing import Optional
 
+from integrations.legal.citation import _CLAUSE_LEAD, verified_clause
+
 # The only Markdown the summary prompt provokes: bold section headings. Non-greedy and
 # single-line so a stray pair of asterisks cannot swallow the rest of the summary.
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 # A risk line opens with the clause it refers to, because _RISK_SYS asks for one ("с указанием
 # пункта"). Rendered as a bare "6." it read as a LIST INDEX, so a report showing clauses 6, 8 and 9
-# looked like a numbered list with items 1-5 and 7 missing -- a user asked what the numbers meant
-# and where they came from, which is the correct reaction to that page. Labelling it "п. 6" says
-# what it is. Anchored and narrow: a line that does not start with a clause number is left alone
-# rather than having one invented for it.
-_CLAUSE_LEAD = re.compile(r"^(?:п\.?\s*)?(\d{1,3}(?:\.\d{1,3})?)\s*[.)]\s+(?=\S)")
+# looked like a numbered list with items 1-5 and 7 missing -- a user asked what the numbers meant.
+# The pattern and the verification live together in citation.py so the renderer cannot recognise a
+# citation the verifier would not.
 
 
-def _risk_item(line: str) -> str:
-    """One risk, with its clause reference told apart from its text."""
-    m = _CLAUSE_LEAD.match(line)
-    if not m:
+def _risk_item(line: str, clause=None) -> str:
+    """One risk. The clause chip appears ONLY for a citation that was VERIFIED against the
+    document at analysis time (`clause` is that verified number, or None).
+
+    Parsing the number out of the line here is what produced the defect this replaces: measured
+    2026-08-03, GigaChat3.1 numbered its own output list 1-4 while the wording came from clauses
+    4, 10, 5 and 9, and the renderer turned those list indices into four confident, wrong
+    citations. A renderer cannot tell the two apart -- only the document can -- so it no longer
+    tries. An unverified line keeps its text exactly as written, minus the chip.
+    """
+    if clause is None:
         return f"<li>{html.escape(line)}</li>"
-    rest = line[m.end():]
-    return (f'<li><span class="cl">п. {html.escape(m.group(1))}</span>'
+    m = _CLAUSE_LEAD.match(line)
+    rest = line[m.end():] if m else line
+    return (f'<li><span class="cl">п. {html.escape(str(clause))}</span>'
             f'{html.escape(rest)}</li>')
 
 _FIELD_RU = {"тип_договора": "Тип договора", "стороны": "Стороны", "предмет": "Предмет",
@@ -66,11 +74,16 @@ def render_report(d: dict, *, show_summary: bool = True, docx_url: str = None) -
     card_rows = "".join(
         f'<tr><td class="k">{_FIELD_RU.get(k, k)}</td><td>{_val(card.get(k))}</td></tr>'
         for k in _FIELD_RU if k in card)
-    flag_items = "".join(_risk_item(str(f)) for f in flags) or "<li class='empty'>—</li>"
+    # Keyed BY LINE TEXT, not by position: `_dedup` below drops repeats from `issues`, so a
+    # positional list would slide and attach a verified clause to the wrong line -- reintroducing
+    # the exact defect this verification exists to prevent.
+    verified = risks.get("flag_clauses") or {}
+    flag_items = "".join(_risk_item(str(f), verified.get(str(f))) for f in flags)         or "<li class='empty'>—</li>"
     miss_chips = "".join(f'<span class="chip">{html.escape(str(m))}</span>' for m in missing) or "—"
     broken_chips = ("".join(f'<span class="chip bad">п. {html.escape(str(b))}</span>' for b in broken)
                     or '<span class="ok">не найдено</span>')
-    issue_items = "".join(_risk_item(str(i)) for i in issues) or "<li class='empty'>—</li>"
+    verified_issues = review.get("issue_clauses") or {}
+    issue_items = "".join(_risk_item(str(i), verified_issues.get(str(i))) for i in issues)         or "<li class='empty'>—</li>"
     summary_html = ""
     if show_summary and summary:
         # ESCAPE FIRST, then re-introduce the only markup the model actually emits. The model

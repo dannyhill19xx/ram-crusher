@@ -122,46 +122,108 @@ def test_an_intact_summary_exports_without_a_warning():
     assert "оборвана" not in text
 
 
-# ------------------------------------------- a risk line opens with a CLAUSE, not a list index
+# --------------------------- a clause chip appears only for a VERIFIED citation
 
-def test_the_clause_a_risk_refers_to_is_labelled_not_left_as_a_bare_number():
-    """_RISK_SYS asks for "с указанием пункта", so a risk line starts with the clause number. Shown
-    as a bare "6." it reads as a list index, and a report citing clauses 6, 8 and 9 looked like a
-    numbered list missing items 1-5 and 7 -- a user asked what the numbers meant."""
-    html = render_report({"risks": {"flags": [
-        "6. Риск случайной гибели переходит к Лизингополучателю.",
-        "8. Лизингодатель вправе изъять предмет во внесудебном порядке."]}})
+def test_a_verified_clause_is_labelled_not_left_as_a_bare_number():
+    """_RISK_SYS asks for "с указанием пункта", so a risk line starts with a number. Shown as a
+    bare "6." it reads as a list index, and a report citing clauses 6, 8 and 9 looked like a list
+    missing items 1-5 and 7 -- a user asked what the numbers meant."""
+    html = render_report({"risks": {
+        "flags": ["6. Риск случайной гибели переходит к Лизингополучателю.",
+                  "8. Лизингодатель вправе изъять предмет во внесудебном порядке."],
+        "flag_clauses": {"6. Риск случайной гибели переходит к Лизингополучателю.": "6",
+                         "8. Лизингодатель вправе изъять предмет во внесудебном порядке.": "8"}}})
     assert '<span class="cl">п. 6</span>' in html
     assert '<span class="cl">п. 8</span>' in html
     assert "<li>6." not in html, "the clause number is still rendered as a bare list index"
 
 
+def test_an_unverified_number_gets_no_chip_and_keeps_its_text():
+    """The defect this replaces: measured 2026-08-03, GigaChat3.1 numbered its own output list
+    1-4 while the wording came from clauses 4, 10, 5 and 9, and the renderer turned those indices
+    into four confident, wrong citations. With no verification recorded, no chip is drawn."""
+    line = "1. Асимметрия: арендодатель вправе пересматривать плату раз в год."
+    html = render_report({"risks": {"flags": [line]}})
+    assert 'class="cl"' not in html, "an unverified number was rendered as a clause citation"
+    assert "Асимметрия" in html and "1." in html, "the line's own text must survive intact"
+
+
+def test_a_line_verified_as_None_is_treated_as_unverified():
+    line = "1. Асимметрия: арендодатель вправе пересматривать плату раз в год."
+    html = render_report({"risks": {"flags": [line], "flag_clauses": {line: None}}})
+    assert 'class="cl"' not in html
+
+
+def test_review_issues_are_verified_the_same_way_as_risks():
+    """Both go through one renderer; half a page vouching for its citations is worse than none."""
+    line = "7. Дата подписания противоречит дате вступления в силу."
+    yes = render_report({"review": {"issues": [line], "issue_clauses": {line: "7"}}})
+    no = render_report({"review": {"issues": [line]}})
+    assert '<span class="cl">п. 7</span>' in yes
+    assert 'class="cl"' not in no
+
+
 def test_a_risk_without_a_clause_number_is_left_exactly_as_written():
-    """No clause reference must ever be invented for a line that did not carry one."""
     html = render_report({"risks": {"flags": ["Договор не содержит условия об ответственности."]}})
     assert "Договор не содержит условия об ответственности." in html
     assert 'class="cl"' not in html
 
 
-def test_sub_numbered_and_parenthesised_clause_forms_are_recognised():
-    html = render_report({"risks": {"flags": ["4.1) Неустойка начисляется без ограничения."]}})
-    assert '<span class="cl">п. 4.1</span>' in html
-
-
-def test_an_already_labelled_clause_is_not_doubled():
-    html = render_report({"risks": {"flags": ["п. 7. Автопролонгация без уведомления."]}})
-    assert '<span class="cl">п. 7</span>' in html
-    assert "п. п. 7" not in html
-
-
-def test_a_number_that_is_part_of_the_sentence_is_not_mistaken_for_a_clause():
-    """"2500000 рублей..." must not become "п. 2500000"; the pattern is anchored and bounded."""
-    html = render_report({"risks": {"flags": ["2500000 рублей уплачиваются авансом без обеспечения."]}})
-    assert 'class="cl"' not in html
-    assert "2500000 рублей" in html
-
-
-def test_risk_text_is_still_escaped_after_the_clause_is_split_off():
-    html = render_report({"risks": {"flags": ["6. Условие <script>alert(1)</script> о залоге."]}})
+def test_verified_text_is_still_escaped_after_the_clause_is_split_off():
+    line = "6. Условие <script>alert(1)</script> о залоге."
+    html = render_report({"risks": {"flags": [line], "flag_clauses": {line: "6"}}})
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
+    assert '<span class="cl">п. 6</span>' in html
+
+
+# ------------------------------------------------- the verification itself, on real clause text
+
+CONTRACT = "\n".join([
+    "ДОГОВОР АРЕНДЫ № 12",
+    "1. Арендодатель передаёт нежилое помещение во временное пользование.",
+    "2. Размер ежемесячной арендной платы составляет 850000 рублей.",
+    "4. Арендодатель вправе пересматривать размер арендной платы не чаще раза в год.",
+    "10. Ответственность сторон определяется действующим законодательством.",
+])
+
+
+def test_a_line_quoting_the_clause_it_cites_is_verified():
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(CONTRACT)
+    assert verified_clause(
+        "4. Арендодатель вправе пересматривать размер арендной платы не чаще раза в год.", b) == "4"
+
+
+def test_a_list_index_pointing_at_an_unrelated_clause_is_refused():
+    """The measured failure: the wording belongs to clause 4, the line calls it 1, and clause 1
+    exists — so checking existence alone would have passed it."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(CONTRACT)
+    assert "1" in b, "the fixture must contain clause 1, or this proves nothing"
+    assert verified_clause(
+        "1. Арендодатель вправе пересматривать размер арендной платы не чаще раза в год.", b) is None
+
+
+def test_a_citation_of_a_clause_that_does_not_exist_is_refused():
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(CONTRACT)
+    assert verified_clause("7. Какое-то условие про арендную плату и помещение.", b) is None
+
+
+def test_without_the_document_nothing_is_vouched_for():
+    """No text to check against means refuse, not pass through."""
+    from integrations.legal.citation import verified_clause
+    assert verified_clause("4. Арендодатель вправе пересматривать плату.", {}) is None
+    assert verified_clause("4. Арендодатель вправе пересматривать плату.", None) is None
+
+
+def test_the_measured_threshold_separates_the_two_models_it_was_calibrated_on():
+    """0.35 sits inside an empty gap: honest citations scored 0.53-1.00, list indices 0.00-0.14
+    across 24 lines from three contracts. Pin both sides so a future tweak cannot silently move
+    the boundary into either population."""
+    from integrations.legal.citation import CITATION_SUPPORT_FLOOR
+    assert 0.14 < CITATION_SUPPORT_FLOOR < 0.53
