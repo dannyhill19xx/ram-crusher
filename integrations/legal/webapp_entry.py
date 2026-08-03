@@ -42,7 +42,12 @@ def _try(factory, label):
 _cfg = RagConfig(model_key=os.getenv("LEGAL_MODEL", "qwen2.5-7b"),
                  model_path=os.getenv("LEGAL_MODEL_PATH", "/models/qwen2.5-7b-instruct-q4_k_m.gguf"),
                  n_ctx=int(os.getenv("LEGAL_N_CTX", "4096")), max_tokens=700,
-                 threads=int(os.getenv("RAG_THREADS", "4")), chat_format="chatml")
+                 threads=int(os.getenv("RAG_THREADS", "4")),
+                 # Was hardcoded to "chatml", which silently overrode RAG_CHAT_FORMAT and made
+                 # every model with its own template unusable here. GigaChat3.1 is one: it needs
+                 # RAG_CHAT_FORMAT= (empty) so llama.cpp applies the template inside the GGUF.
+                 # Empty string -> None in service/llm.py, which is exactly that.
+                 chat_format=os.getenv("RAG_CHAT_FORMAT", "chatml"))
 
 # hybrid search embedder (optional; BM25-only if unavailable)
 _embed = _try(lambda: __import__("service.embed", fromlist=["make_embedder"]).make_embedder(_cfg.embed_model),
