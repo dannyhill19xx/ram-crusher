@@ -60,7 +60,7 @@ DEFAULT_TOLERANCE = 0.05      # 5% band: below this on a cheap laptop it is nois
 # that differ here are not comparable: a BM25-only retrieval run and a hybrid BM25+dense run
 # legitimately differ by 33x in latency and 0.1 in recall, and diffing them reports a
 # catastrophe where there is only a different configuration.
-COMPARABLE_CONFIG_KEYS = ("hybrid", "model", "ctx_tokens", "gen_tokens", "threads")
+COMPARABLE_CONFIG_KEYS = ("hybrid", "model", "ctx_tokens", "gen_tokens", "threads", "engine")
 
 
 def meta_for(metric):
@@ -68,9 +68,18 @@ def meta_for(metric):
 
 
 def config_key(record):
-    """The run-configuration subset that must match for two records to be comparable."""
+    """The run-configuration subset that must match for two records to be comparable.
+
+    `engine` defaults to "python" on records that predate the native backend: the pinned
+    baseline was recorded when there was only one engine, and treating a missing key as
+    NOT-EQUAL to "python" would mark every past baseline as incomparable the day the
+    field was added.
+    """
     cfg = (record or {}).get("config") or {}
-    return {k: cfg.get(k) for k in COMPARABLE_CONFIG_KEYS}
+    out = {k: cfg.get(k) for k in COMPARABLE_CONFIG_KEYS}
+    if out.get("engine") is None:
+        out["engine"] = "python"
+    return out
 
 
 def summarize(samples, higher_is_better=True):

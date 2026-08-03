@@ -1,0 +1,2 @@
+load_backend: loaded RPC backend from C:\users\kandr\lcbin\b10176\ggml-rpc.dll
+load_backend: loaded CPU backend from C:\users\kandr\lcbin\b10176\ggml-cpu-icelake.dll

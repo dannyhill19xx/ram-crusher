@@ -102,6 +102,35 @@ def clause_numbers_in(text):
     return [m.group(1) or m.group(2) for m in _CLAUSE_CITE.finditer(text)]
 
 
+def clause_bodies(text):
+    """{clause number: the text belonging to it}, in document order.
+
+    Exists so a CITATION can be verified instead of trusted. A model told to cite "с указанием
+    пункта" may name the clause it means, or may simply number its own output list, and the number
+    alone cannot tell those apart. Measured 2026-08-03: GigaChat3.1's risk lines on a lease
+    contract were labelled п. 1-4 while their wording came from clauses 4, 10, 5 and 9 — every
+    citation wrong. Checking that the cited clause EXISTS would not have caught it, because
+    clauses 1-4 do exist there; only comparing the line against that clause's text does.
+
+    Reuses `_CLAUSE_CITE`, the same sentence-boundary rule the citation path already uses, rather
+    than review.py's line-start `_DEF`: extracted PDF text runs clauses together inside one
+    paragraph, and that is exactly the text citations are shown against.
+
+    A number that repeats (an annex restarting at 1) keeps its FIRST body. Choosing between two
+    definitions would be inventing a precision the text does not offer, and the first is the one a
+    reader reaches first.
+    """
+    if not text:
+        return {}
+    marks = [(m.group(1) or m.group(2), m.start(), m.end()) for m in _CLAUSE_CITE.finditer(text)]
+    out = {}
+    for i, (num, _start, end) in enumerate(marks):
+        stop = marks[i + 1][1] if i + 1 < len(marks) else len(text)
+        if num not in out:
+            out[num] = text[end:stop].strip()
+    return out
+
+
 def anchor_parts(text, title=None, max_words=ANCHOR_WORDS):
     """(head, ident) — the two halves of the anchor, kept separate so a part that already opens
     with the identifier gets only the head prepended instead of repeating itself.

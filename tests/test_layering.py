@@ -144,7 +144,7 @@ def test_engine_default_labels_context_without_naming_anyone():
 # --------------------------------------------------------------------- delivery surface
 
 LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack", "search_clauses",
-             "clause_numbers_in", "make_token_counter"}
+             "clause_numbers_in", "make_token_counter", "clause_bodies"}
 
 
 def test_the_legal_app_uses_a_small_frozen_engine_api():
@@ -162,7 +162,11 @@ def test_the_legal_app_uses_a_small_frozen_engine_api():
     OWN tokenizer the app cannot tell a summary that finished from one that ran out of budget, and
     it showed a sentence ending mid-word ("...с согласия Заказчика. 8. Зак") as a complete summary.
     Counting with anything but the model's own vocabulary would be a guess, and a guess is what
-    this symbol exists to avoid. If this set grows again, the boundary is eroding and shipping the
+    this symbol exists to avoid. `clause_bodies` joined on 2026-08-03 for the same reason one step
+    further on: the app must VERIFY a clause a model cites against that clause's own text, and the
+    mapping from number to text is a property of the document, which lives in the engine. Deriving
+    it app-side would duplicate service/structure.py's sentence-boundary rule and let the renderer
+    recognise a citation the splitter would not. If this set grows again, the boundary is eroding and shipping the
     engine as an opaque artifact gets harder — update deliberately, not by drift."""
     legal = REPO / "integrations" / "legal"
     if not legal.exists():

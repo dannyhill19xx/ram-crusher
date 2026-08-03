@@ -34,12 +34,12 @@ from starlette.concurrency import run_in_threadpool
 
 from service.rag import build_index, retrieve_and_pack, search_clauses
 from service.review import review_document
-from service.structure import clause_numbers_in
+from service.structure import clause_bodies, clause_numbers_in
 from service.documents import extract, ingest_document, pages_to_docs
 from service.draft import draft_from_template
 from integrations.legal.auth import Auth, WRITE_ROLES
 from integrations.legal.bulk import SUPPORTED, seed_folder
-from integrations.legal.citation import format_citation
+from integrations.legal.citation import format_citation, verified_clause
 from integrations.legal.buffer import FormulationBuffer
 from integrations.legal.doctypes import DOC_TYPES, classify
 from integrations.legal.docx_export import build_docx, build_draft_docx
@@ -415,6 +415,12 @@ def create_legal_app(stream_fn, *, store: LegalStore = None, index=None, upload_
         # though it were the whole document.
         res = analyze_document(docs, stream_fn, count_tokens=count_tokens)
         res["review"] = review_document(stream_fn, full)
+        # Review issues carry clause references exactly as risk flags do, and go through the same
+        # renderer, so they need the same verification against the document -- otherwise half the
+        # page vouches for its citations and the other half does not.
+        bodies = clause_bodies(full)
+        res["review"]["issue_clauses"] = {i: verified_clause(i, bodies)
+                                          for i in (res["review"].get("issues") or [])}
         return res
 
     # One writer at a time into the store and the index. The analysis now runs in a THREADPOOL
