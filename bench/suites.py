@@ -109,7 +109,7 @@ _KV_TYPES = {"f16": 1, "q8_0": 8, "q4_0": 2}      # GGML_TYPE_F16 / Q8_0 / Q4_0
 
 def run_gen(model_path, ctx_tokens=512, gen_tokens=32, threads=None, repeats=2,
             n_ctx=None, flash_attn=True, threads_batch=None, n_batch=None, n_ubatch=None,
-            kv_type=None):
+            kv_type=None, engine="python", llama_bench_bin=None, extra_args=()):
     """Prefill/decode throughput at a fixed context length.
 
     Reports TTFT alongside tok/s because TTFT is the felt number and prefill tok/s is the
@@ -121,7 +121,26 @@ def run_gen(model_path, ctx_tokens=512, gen_tokens=32, threads=None, repeats=2,
     prefill are bound by DIFFERENT resources on CPU — decode by memory bandwidth, prefill
     by arithmetic — so their optimal thread counts and batch shapes are not the same
     number, and the optimum moves with the box. `bench sweep` searches this grid.
+
+    `engine="native"` shells out to the official `llama-bench` binary via
+    `bench.llama_bench` instead of driving `llama-cpp-python`. The Windows pip wheel is
+    AVX2-only; the release binary auto-dispatches to `ggml-cpu-icelake.dll` on this CPU,
+    so the two engines can differ by tens of percent on prefill for the same model on
+    the same box (measured 2026-07-29: +33 % prefill via native). `extra_args` is passed
+    verbatim through to `llama-bench`, which is the point — the whole reason for a native
+    backend is reaching flags the python wrapper does not expose (`--load-mode`, `-fa`).
+    Native does not report `ttft_s`: llama-bench reports steady-state prefill throughput,
+    not first-token latency, and inventing one via `ctx / prefill_tps` would be a
+    derived number pretending to be measured.
     """
+    if engine == "native":
+        from . import llama_bench
+        return llama_bench.run_native(model_path, ctx_tokens=ctx_tokens,
+                                       gen_tokens=gen_tokens, threads=threads,
+                                       repeats=repeats, binary=llama_bench_bin,
+                                       extra_args=extra_args)
+    if engine != "python":
+        raise ValueError(f"engine must be 'python' or 'native', got {engine!r}")
     from llama_cpp import Llama
     from .fingerprint import cpu_count_physical
 
