@@ -68,19 +68,56 @@ def wait_for_quiet(quiet_pct=DEFAULT_QUIET_PCT, timeout_s=DEFAULT_TIMEOUT_S, int
     return {"quiet": load <= quiet_pct, "waited_s": round(waited, 1), "load_pct": load}
 
 
-def _own_cpu_pct(proc, n_logical):
+def _own_cpu_pct(proc, n_logical, child_cache=None):
     """This process + its children, normalised to the same 0-100 scale as system CPU.
 
     Children matter: the `gen`/`e2e` suites run in-process, but a sweep of a native binary
     (llama-bench.exe) does its work in a child, and counting only our own threads would
     charge the child's legitimate load to "external contamination".
+
+    `child_cache`: caller-owned mutable dict {pid: cached_process_object}. The cache is
+    load-bearing, not decorative. `psutil.Process.cpu_percent(interval=None)` computes its
+    delta against internal state on the SPECIFIC Python object, and `proc.children()`
+    returns fresh Process instances on every call — verified 2026-08-04. So a fresh
+    instance for a long-lived PID reports 0.0 (baseline establishment) every sample,
+    forever, and its real load is charged to `external`. Fix: on first sight of a pid,
+    prime the Process and cache the instance; on next sample, use the cached instance,
+    which has a valid counter. Passing `None` preserves the pre-2026-08-04 behaviour
+    (used by tests that assert the pure arithmetic in isolation).
     """
     total = proc.cpu_percent(interval=None)
+    if child_cache is None:
+        for child in proc.children(recursive=True):
+            try:
+                total += child.cpu_percent(interval=None)
+            except Exception:
+                continue                # a child that exited mid-sample contributes nothing
+        return total / max(1, n_logical)
+
+    live_pids = set()
     for child in proc.children(recursive=True):
         try:
-            total += child.cpu_percent(interval=None)
+            pid = child.pid
         except Exception:
-            continue                    # a child that exited mid-sample contributes nothing
+            pid = id(child)             # test fakes without .pid: mirror stably
+        live_pids.add(pid)
+        cached = child_cache.get(pid)
+        if cached is None:
+            # First sight: prime this instance's counter (returns 0.0) and cache it. Its
+            # real load lands on the NEXT sample, when we reuse the same instance.
+            try:
+                child.cpu_percent(interval=None)
+            except Exception:
+                continue                # dying at first sight — don't cache, don't count
+            child_cache[pid] = child
+            continue
+        try:
+            total += cached.cpu_percent(interval=None)
+        except Exception:
+            child_cache.pop(pid, None)  # child died — evict, don't count
+            continue
+    for dead_pid in [p for p in child_cache if p not in live_pids]:
+        child_cache.pop(dead_pid, None) # keep the cache bounded across long runs
     return total / max(1, n_logical)
 
 
@@ -101,20 +138,35 @@ class LoadWitness:
         self.quiet_pct = quiet_pct
         self.sample_interval = sample_interval
         self.samples = []               # external load %, one per interval
+        self.dropped_samples = 0        # sightings-of-new-children; see sample_once
         self.ram_before = None
         self.ram_after = None
+        self._child_cache = {}          # pid -> primed psutil.Process (see _own_cpu_pct)
         self._stop = None
         self._thread = None
 
     def sample_once(self, ps, proc, n_logical):
         """Take one external-load sample and record it. Split out from the polling loop so
         the arithmetic (external = system - own-tree, clamped at 0) is testable without
-        threads — the arithmetic is the part that can be wrong."""
+        threads — the arithmetic is the part that can be wrong.
+
+        Returns the recorded external % — or None when the sample was dropped because a
+        new child process was seen for the first time. Dropping is honest: the system
+        reading over the sample_interval includes that child's real work, but psutil's
+        first cpu_percent() for a never-tracked Process instance returns a 0.0 baseline,
+        so this sample's `own` would systematically under-count and `external` over-
+        attribute. The instance is cached in `_child_cache`; the next sample reads it
+        correctly.
+        """
         system = ps.cpu_percent(interval=self.sample_interval)
+        cache_size_before = len(self._child_cache)
         try:
-            own = _own_cpu_pct(proc, n_logical)
+            own = _own_cpu_pct(proc, n_logical, child_cache=self._child_cache)
         except Exception:
             own = 0.0                    # unmeasurable own load: attribute nothing to us
+        if len(self._child_cache) > cache_size_before:
+            self.dropped_samples += 1
+            return None                  # newly-primed child made this sample untrustworthy
         external = max(0.0, system - own)
         self.samples.append(external)
         return external
@@ -155,6 +207,7 @@ class LoadWitness:
         """
         if not self.samples:
             return {"contaminated": None, "reason": "no-samples",
+                    "dropped_samples": self.dropped_samples,
                     "ram_available_before": self.ram_before,
                     "ram_available_after": self.ram_after}
         peak = max(self.samples)
@@ -164,6 +217,7 @@ class LoadWitness:
             "external_cpu_pct_peak": round(peak, 1),
             "external_cpu_pct_mean": round(mean, 1),
             "samples": len(self.samples),
+            "dropped_samples": self.dropped_samples,
             "quiet_pct": self.quiet_pct,
             "ram_available_before": self.ram_before,
             "ram_available_after": self.ram_after,
