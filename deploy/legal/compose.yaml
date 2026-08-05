@@ -32,6 +32,18 @@ services:
       LEGAL_SECRET: "${LEGAL_SECRET:-}"              # cookie-signing key; empty = random per
                                                      # process (sessions drop on every restart)
       LEGAL_ALLOW_ANONYMOUS: "${LEGAL_ALLOW_ANONYMOUS:-}"   # 1 = deliberately serve with NO login
+      # Speed, measured: one summary pass for a document that fits one prompt, plus a shared system
+      # turn so consecutive passes share a prefix. -39% in-process, -40% via llama-server, with
+      # citations, card fields and summary length unchanged. Documents past ~8000 chars still go
+      # through map-reduce, so a 300-page contract never becomes one prompt.
+      RAG_SHARED_PREFIX: "${RAG_SHARED_PREFIX:-1}"
+      LEGAL_SINGLE_PASS_SUMMARY: "${LEGAL_SINGLE_PASS_SUMMARY:-1}"
+      # Generation backend. Default in-process; the quality tier in .env.example needs llama-server
+      # (see the `llama` service below) for AVX-512 dispatch and for correct templating of its GGUF.
+      RAG_LLM_BACKEND: "${RAG_LLM_BACKEND:-inproc}"
+      RAG_LLM_URL: "${RAG_LLM_URL:-http://llama:8181}"
+      RAG_CHAT_FORMAT: "${RAG_CHAT_FORMAT:-chatml}"
+      LEGAL_RISK_PROMPT: "${LEGAL_RISK_PROMPT:-prose}"
     volumes:
       - "${MODELS_DIR:-./models}:/models:ro"         # GGUF weights (read-only)
       - "${DATA_DIR:-./data}:/data"                  # SQLite + uploads (persistent)
@@ -39,6 +51,34 @@ services:
     mem_limit: "${LEGAL_MEM_LIMIT:-14g}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 180s
+      retries: 3
+
+  # OPTIONAL, and NOT VERIFIED IN DOCKER. Enable with:  docker compose --profile quality up -d
+  #
+  # Needed only by the GigaChat IQ3_M quality tier (see .env.example). Two measured reasons it
+  # cannot simply run in-process: the official llama.cpp build dispatches to AVX-512 and is 43%
+  # faster for this MoE than the AVX2-only pip wheel, and in-process templating of this GGUF
+  # produced 0 of 8 card fields where llama-server produced 7 of 8.
+  #
+  # Written from measurements taken with llama-server on Windows. The container itself has not been
+  # built or run. Verify on a Linux box before pointing a customer at it -- an unverified deployment
+  # default is how this project shipped "no login by default" once already.
+  llama:
+    profiles: ["quality"]
+    image: "${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}"
+    restart: unless-stopped
+    command: >
+      -m /models/${LEGAL_MODEL_FILE:-GigaChat3.1-10B-A1.8B-bf16.i1-IQ3_M.gguf}
+      -c ${LEGAL_N_CTX:-4096} -t ${RAG_THREADS:-4} -tb ${RAG_THREADS:-4}
+      --host 0.0.0.0 --port 8181 -np 1
+    volumes:
+      - "${MODELS_DIR:-./models}:/models:ro"
+    mem_limit: "${LLAMA_MEM_LIMIT:-7g}"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8181/health || exit 1"]
       interval: 30s
       timeout: 5s
       start_period: 180s

@@ -6,6 +6,7 @@ basis — the map-reduce summary for large documents, or the head for small ones
 contract never becomes one impossible CPU prompt. The deterministic missing-clause scan runs over the
 FULL text (cheap substring search), so a real protective-clause gap is caught regardless of size.
 """
+import os
 from typing import Callable, List, Union
 
 from service.documents import ingest_document
@@ -32,6 +33,22 @@ _EXTRACT_BOUND = 8000
 _MAX_MAP_TOKENS = 512
 
 
+def _single_pass_summary() -> bool:
+    """One summary pass over the whole document instead of one per page, when it fits.
+
+    This is where most of the measured win lives, and not for the reason first assumed. Fewer
+    model calls is the mechanism: a two-page document went from three summary calls (two map plus a
+    reduce) to one, each of which was paying a full prefill. Measured in-process with Qwen,
+    708 s -> 431 s with RAG_SHARED_PREFIX (-39%); through llama-server with GigaChat IQ3_M,
+    510 s -> 305 s (-40%). So it pays on BOTH backends, not only where a server caches prefixes.
+
+    Off by default because it changes how a summary is composed, and pairing it with
+    RAG_SHARED_PREFIX is what makes the contexts identical. Read per call so an operator can switch
+    both together.
+    """
+    return os.getenv("LEGAL_SINGLE_PASS_SUMMARY", "").strip().lower() in {"1", "true", "yes", "on", "да"}
+
+
 def analyze_document(source: Union[str, List[dict]], stream_fn: Callable, *,
                      do_summary: bool = True, count_tokens=None) -> dict:
     docs = ingest_document(source) if isinstance(source, str) else list(source)
@@ -41,9 +58,23 @@ def analyze_document(source: Union[str, List[dict]], stream_fn: Callable, *,
     full_text = "\n".join(d.get("text", "") for d in docs)
     src = docs[0].get("source")
 
-    sm = (map_reduce_summarize(docs, stream_fn, max_map_tokens=_MAX_MAP_TOKENS,
-                               count_tokens=count_tokens)
-          if do_summary else {"summary": "", "truncated": False})
+    # A document that fits ONE prompt is summarised in one pass, so all four passes over it --
+    # summary, field extraction, risk flags, review -- see the IDENTICAL context. That is what lets
+    # a server's prefix cache hit: with per-page map chunks the summary's context differs from the
+    # rest and the document gets re-prefilled. `_EXTRACT_BOUND` already means "fits one prompt", so
+    # this reuses the decision the pipeline was already making rather than inventing a second one.
+    #
+    # Above the bound nothing changes: map-reduce exists so a 300-page contract never becomes one
+    # impossible CPU prompt, and that guarantee is not for sale.
+    fits_one_prompt = len(full_text) <= _EXTRACT_BOUND
+    if not do_summary:
+        sm = {"summary": "", "truncated": False}
+    elif fits_one_prompt and _single_pass_summary():
+        sm = map_reduce_summarize([{"text": full_text, "page": docs[0].get("page")}], stream_fn,
+                                  max_map_tokens=_MAX_MAP_TOKENS, count_tokens=count_tokens)
+    else:
+        sm = map_reduce_summarize(docs, stream_fn, max_map_tokens=_MAX_MAP_TOKENS,
+                                 count_tokens=count_tokens)
     summary, summary_truncated = sm["summary"], sm.get("truncated", False)
     # Field extraction + LLM risk read the FULL text when it fits one prompt (keeps fields a summary
     # would drop); only very large documents fall back to the map-reduce summary.

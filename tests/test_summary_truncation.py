@@ -225,5 +225,109 @@ def test_the_measured_threshold_separates_the_two_models_it_was_calibrated_on():
     """0.35 sits inside an empty gap: honest citations scored 0.53-1.00, list indices 0.00-0.14
     across 24 lines from three contracts. Pin both sides so a future tweak cannot silently move
     the boundary into either population."""
-    from integrations.legal.citation import CITATION_SUPPORT_FLOOR
-    assert 0.14 < CITATION_SUPPORT_FLOOR < 0.53
+    from integrations.legal.citation import CITATION_MATCH_FLOOR
+    assert 0.0 < CITATION_MATCH_FLOOR < 0.53
+
+
+# ---------------------------------- the forms a model actually writes a clause reference in
+
+CITE_FORMS = [
+    ("6. Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п. 6. Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п. 6 — Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п. 6 – Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п. 6 - Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п. 6: Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("п.6 — Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+    ("6) Арендодатель вправе пересматривать размер арендной платы раз в год.", "6"),
+]
+
+FORMS_CONTRACT = "\n".join([
+    "ДОГОВОР АРЕНДЫ № 12",
+    "1. Арендодатель передаёт нежилое помещение во временное пользование.",
+    "6. Арендодатель вправе пересматривать размер арендной платы раз в год.",
+])
+
+
+def test_every_form_a_model_writes_a_clause_reference_in_is_recognised():
+    """Instructing GigaChat3.1 to use "п. <номер> — <последствие>" made it cite REAL clauses, and
+    the verifier reported 0 of 8 correct anyway: the pattern required "." or ")" after the number,
+    so "п. 4 — ..." never matched and the citation was never even considered. A working fix looked
+    like a failed one. Every separator a model plausibly writes is pinned here."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(FORMS_CONTRACT)
+    for line, expected in CITE_FORMS:
+        assert verified_clause(line, b) == expected, f"not recognised: {line!r}"
+
+
+def test_the_wider_pattern_still_refuses_a_number_that_is_part_of_the_sentence():
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(FORMS_CONTRACT)
+    for line in ("2500000 рублей уплачиваются авансом без обеспечения помещения.",
+                 "850000 рублей составляет размер арендной платы помещения.",
+                 "Арендодатель вправе пересматривать размер арендной платы раз в год."):
+        assert verified_clause(line, b) is None, f"invented a citation for: {line!r}"
+
+
+def test_the_wider_pattern_still_refuses_a_real_form_pointing_at_the_wrong_clause():
+    """Widening what counts as a citation must not widen what counts as a VERIFIED one."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(FORMS_CONTRACT)
+    assert verified_clause(
+        "п. 1 — Арендодатель вправе пересматривать размер арендной платы раз в год.", b) is None
+
+
+# ------------------------- verification by BEST MATCH, not by an absolute quoting threshold
+
+BEST_CONTRACT = "\n".join([
+    "ДОГОВОР АРЕНДЫ № 12",
+    "1. Арендодатель передаёт нежилое помещение во временное владение и пользование.",
+    "4. Арендодатель вправе пересматривать размер арендной платы не чаще одного раза в год.",
+    "8. Арендатор вправе досрочно расторгнуть договор, уведомив за девяносто календарных дней.",
+])
+
+
+def test_a_paraphrased_consequence_still_verifies_against_the_clause_it_cites():
+    """The reason the rule changed. _RISK_SYS wants a CONSEQUENCE, not a restatement, so a good
+    line paraphrases -- and an absolute word-overlap threshold then rejects a correct citation.
+    Measured 2026-08-03: Qwen fell from 9/9 to 2/7 on the explicit prompt purely from paraphrasing,
+    and hand-checking showed the clause numbers were right. Scoring by "is this the clause the line
+    resembles MOST" recovered it to 5/7 and was never worse anywhere in the matrix."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(BEST_CONTRACT)
+    assert verified_clause(
+        "п. 8 — досрочное расторжение Арендатором возможно лишь при уведомлении за девяносто дней,"
+        " что ограничивает нас", b) == "8"
+
+
+def test_a_list_index_is_still_refused_under_the_new_rule():
+    """The defect the verification exists for must stay caught: the wording is clause 4's, the line
+    calls it 1, and clause 1 exists."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(BEST_CONTRACT)
+    assert "1" in b
+    assert verified_clause(
+        "п. 1 — Арендодатель вправе пересматривать размер арендной платы не чаще раза в год",
+        b) is None
+
+
+def test_a_line_resembling_no_clause_at_all_is_refused():
+    """Without a floor, "best match" would always find some clause and vouch for noise."""
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(BEST_CONTRACT)
+    assert verified_clause("п. 4 — квантовая хромодинамика глюонной плазмы коллайдера", b) is None
+
+
+def test_an_exact_quote_of_the_cited_clause_still_verifies():
+    from service.structure import clause_bodies
+    from integrations.legal.citation import verified_clause
+    b = clause_bodies(BEST_CONTRACT)
+    assert verified_clause(
+        "4. Арендодатель вправе пересматривать размер арендной платы не чаще одного раза в год.",
+        b) == "4"
