@@ -48,6 +48,15 @@ MODELS = {
         # the measured 15.0 t/s implies ~16 GB/s effective, inside this box's measured 23-34 GB/s
         # band once MoE's scattered expert gather is accounted for.
         active_weight_bytes=int(6_474_702_976 * 1.8 / 10.67)),
+    # Same architecture, imatrix-quantised from bf16 to ~3.4 bits. Separate profile because
+    # `weight_bytes` feeds the never-swap guard, and reusing the Q4 figure would over-reserve by
+    # 1.6 GB on a box chosen for having little to spare. Measured 2026-08-05: 4.43 GB file,
+    # 5.04 GB resident (114% -- the Q4 pack measured 149%), which is what lets a 10.7 B model sit
+    # on the 8 GB target at all.
+    "gigachat3.1-10b-a1.8b-iq3": ModelProfile(
+        name="gigachat3.1-10b-a1.8b-i1-IQ3_M", n_layers=26, n_kv_heads=1, head_dim=544,
+        dtype_bytes=2.0, weight_bytes=4_756_340_736,
+        active_weight_bytes=int(4_756_340_736 * 1.8 / 10.67)),
 }
 
 

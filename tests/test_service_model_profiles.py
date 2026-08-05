@@ -77,16 +77,32 @@ def test_moe_weights_do_not_fit_the_8gb_production_vm():
     assert room > 0 and kv_cache_bytes(m, roomy["n_ctx"]) <= room
 
 
-def test_moe_profile_declares_fewer_active_bytes_than_total():
+# Every profile that reads fewer bytes per step than it stores must be a KNOWN MoE. Listing them
+# by name keeps a typo in `active_weight_bytes` -- which would quietly under-reserve memory on a
+# box with none to spare -- from passing as an architecture claim.
+MOE_PROFILES = {"gigachat3.1-10b-a1.8b", "gigachat3.1-10b-a1.8b-iq3"}
+
+
+def test_every_documented_moe_declares_fewer_active_bytes_than_total():
     """The whole MoE lever: decode is bandwidth-bound and reads only the active experts."""
-    m = MODELS["gigachat3.1-10b-a1.8b"]
-    assert 0 < m.active_weight_bytes < m.weight_bytes / 4
+    for key in MOE_PROFILES:
+        m = MODELS[key]
+        assert 0 < m.active_weight_bytes < m.weight_bytes / 4, key
 
 
 def test_dense_profiles_have_active_equal_to_total():
     for key, profile in MODELS.items():
         if profile.active_weight_bytes != profile.weight_bytes:
-            assert key == "gigachat3.1-10b-a1.8b", f"{key} looks MoE but is not documented as one"
+            assert key in MOE_PROFILES, f"{key} looks MoE but is not documented as one"
+
+
+def test_the_iq3_pack_reserves_less_than_the_q4_pack():
+    """Separate profiles exist because `weight_bytes` feeds the never-swap guard: reusing the Q4
+    figure for the IQ3 pack would over-reserve by 1.6 GB on the 8 GB target."""
+    q4, iq3 = MODELS["gigachat3.1-10b-a1.8b"], MODELS["gigachat3.1-10b-a1.8b-iq3"]
+    assert iq3.weight_bytes < q4.weight_bytes
+    assert (q4.weight_bytes - iq3.weight_bytes) / 2**30 > 1.0, "the two packs are suspiciously close"
+    assert (iq3.n_layers, iq3.n_kv_heads, iq3.head_dim) == (q4.n_layers, q4.n_kv_heads, q4.head_dim),         "same architecture, different quantisation -- the KV shape must not differ"
 
 
 def test_budget_guard_builds_for_every_profile():
