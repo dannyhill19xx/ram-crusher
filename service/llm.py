@@ -37,9 +37,16 @@ DEFAULT_CONTEXT_LEAD = "Контекст:"
 # The first pass still pays in full; the rest ride the cache. The mechanism is not model-specific —
 # it pays wherever the context is large relative to the answer.
 #
-# OFF BY DEFAULT. Moving instructions from the system role to the user role can change how well a
-# model follows them, and that is a quality question this switch cannot answer for every model. The
-# in-process backend has no prefix cache at all, so there it is cost without benefit.
+# OFF BY DEFAULT, but not for the reason first written here. The original note claimed "the
+# in-process backend has no prefix cache at all, so there it is cost without benefit". That is
+# WRONG: llama_cpp.Llama._create_completion computes `eval_prefix_len = longest_token_prefix(...)`
+# and evaluates only the new suffix, so one Llama object already reuses KV across calls. Measured
+# in-process with Qwen on the same contract: 708 s -> 679 s from this flag alone (-4%), and
+# 708 s -> 431 s once paired with a single-pass summary (-39%) -- close to the -40% seen through
+# llama-server. Most of that comes from making FEWER calls, not from cache hits.
+#
+# It stays off because the remaining question is real: moving instructions from the system role to
+# the user role can change how well a given model obeys them, and that is per-model.
 SHARED_SYSTEM = ("Ты ассистент. Отвечай строго по приведённому ниже тексту, без домыслов. "
                  "Задачу тебе поставят в сообщении пользователя.")
 

@@ -36,9 +36,15 @@ _MAX_MAP_TOKENS = 512
 def _single_pass_summary() -> bool:
     """One summary pass over the whole document instead of one per page, when it fits.
 
-    Off by default and paired with RAG_SHARED_PREFIX: alone it changes how the summary is built
-    without buying anything, because the prefix cache is what turns identical contexts into saved
-    prefill. Read per call so an operator can switch both together.
+    This is where most of the measured win lives, and not for the reason first assumed. Fewer
+    model calls is the mechanism: a two-page document went from three summary calls (two map plus a
+    reduce) to one, each of which was paying a full prefill. Measured in-process with Qwen,
+    708 s -> 431 s with RAG_SHARED_PREFIX (-39%); through llama-server with GigaChat IQ3_M,
+    510 s -> 305 s (-40%). So it pays on BOTH backends, not only where a server caches prefixes.
+
+    Off by default because it changes how a summary is composed, and pairing it with
+    RAG_SHARED_PREFIX is what makes the contexts identical. Read per call so an operator can switch
+    both together.
     """
     return os.getenv("LEGAL_SINGLE_PASS_SUMMARY", "").strip().lower() in {"1", "true", "yes", "on", "да"}
 
