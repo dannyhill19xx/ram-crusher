@@ -168,9 +168,19 @@ def cmd_sweep(args):
     if not args.no_wait:
         quiet = guard.wait_for_quiet(quiet_pct=args.quiet_pct)
     witness = guard.LoadWitness(quiet_pct=args.quiet_pct)
-    with witness:
-        cells = sweep.run(args.model, spec, ctx_tokens=args.ctx_tokens,
-                          gen_tokens=args.gen_tokens, repeats=args.repeats)
+    try:
+        with witness:
+            cells = sweep.run(args.model, spec, ctx_tokens=args.ctx_tokens,
+                              gen_tokens=args.gen_tokens, repeats=args.repeats,
+                              engine=args.engine,
+                              llama_bench_bin=args.llama_bench_bin,
+                              extra_args=tuple(args.native_arg))
+    except ValueError as ex:
+        # Native grid validation refuses to sweep knobs the native backend can't act on
+        # (see sweep._validate_native_grid). Bubble the diagnosis up as a usage error
+        # instead of writing an empty record.
+        print(f"error: {ex}", file=sys.stderr)
+        return 3
     load = witness.report()
     print(sweep.format_report(cells))
     if load.get("contaminated"):
@@ -184,7 +194,8 @@ def cmd_sweep(args):
     record = {"timestamp": _now_iso(), "label": args.label or "sweep",
               "fingerprint": fp, "fingerprint_key": fingerprint.comparable_key(fp),
               "config": {"grid": spec, "model": args.model, "ctx_tokens": args.ctx_tokens,
-                         "gen_tokens": args.gen_tokens, "repeats": args.repeats},
+                         "gen_tokens": args.gen_tokens, "repeats": args.repeats,
+                         "engine": args.engine, "native_args": list(args.native_arg)},
               "quiet_wait": quiet, "load": load, "sweep": cells, "suites": {}}
     print(f"\n[bench] wrote {store.save(record)}")
     return 0 if any(c["metrics"] for c in cells) else 3
@@ -257,11 +268,22 @@ def build_parser():
     sw = sub.add_parser("sweep", help="auto-tune engine knobs on THIS box and report the optimum")
     sw.add_argument("--model", required=True)
     sw.add_argument("--grid", default="threads=2,4,8",
-                    help='e.g. "threads=2,4,8 n_ubatch=128,512 kv_type=f16,q8_0"')
+                    help='e.g. "threads=2,4,8 n_ubatch=128,512 kv_type=f16,q8_0". '
+                         'engine=native only supports "threads="; sweep other native flags '
+                         'across separate invocations until first-class mapping lands.')
     sw.add_argument("--ctx-tokens", dest="ctx_tokens", type=int, default=512)
     sw.add_argument("--gen-tokens", dest="gen_tokens", type=int, default=32)
     sw.add_argument("--repeats", type=int, default=2)
     sw.add_argument("--label", default=None)
+    sw.add_argument("--engine", default="python", choices=("python", "native"),
+                    help="sweep cells run through 'python' (llama-cpp-python, AVX2 wheel) or "
+                         "'native' (llama-bench, icelake-dispatched on this CPU). Reaches the "
+                         "+33%% prefill lever from 2026-07-29 that the python engine cannot.")
+    sw.add_argument("--llama-bench-bin", dest="llama_bench_bin", default=None,
+                    help="path or command for llama-bench; overrides $LLAMA_BENCH_BIN")
+    sw.add_argument("--native-arg", dest="native_arg", action="append", default=[],
+                    help="extra arg passed verbatim to llama-bench for EVERY cell (repeat "
+                         "for multiple, e.g. --native-arg --load-mode --native-arg none)")
     sw.add_argument("--no-wait", dest="no_wait", action="store_true")
     sw.add_argument("--quiet-pct", dest="quiet_pct", type=float,
                     default=guard.DEFAULT_QUIET_PCT)
