@@ -16,6 +16,12 @@ on:
     branches: [master]
   workflow_dispatch:
 
+# The heaviest workflow here: two checkouts, a wheel build, a full install and 310 tests. Letting
+# superseded runs finish was costing a whole set per extra push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # A job that quietly skips when a secret is missing is the same failure as a CI run that
   # collects zero tests: green, and testing nothing. This one always runs and says so out loud.
