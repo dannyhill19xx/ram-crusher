@@ -3,12 +3,17 @@
 Everything to present the product to the holding's legal team. All artifacts are real (produced by
 the actual pipeline on a sample contract with planted risks), on-prem, no external calls.
 
+> **The application moved on 2026-08-06** to `github.com/dannyhill19xx/legal-appliance` (private).
+> Commands below run from a clone of that repository; the demo artifacts, deck and ТКП stay here
+> with the rest of the commercial material. Paths named `legal_appliance/...` and `deploy/legal/...`
+> are in the application repository, everything else in this one.
+
 ## Run of show (~15–20 min)
 1. **Проблема и подход** — deck (holding/transactional framing): `docs/presentations/Презентация_legal-firm.pdf`
    (source: `docs/presentations/legal-firm-deck.html`).
 2. **Живое демо** — launch locally, boots instantly with a pre-analyzed contract:
    ```bash
-   python -m uvicorn integrations.legal.demo_entry:app --host 0.0.0.0 --port 8000
+   python -m uvicorn legal_appliance.demo_entry:app --host 0.0.0.0 --port 8000
    # http://localhost:8000/  → открыть отчёт по contract.pdf; показать поиск; (опц.) составить документ
    ```
    - Главная (загрузка/поиск/список): `spike/legal_demo/app_home.png`
@@ -20,7 +25,7 @@ the actual pipeline on a sample contract with planted risks), on-prem, no extern
 4. **Отчёт на вынос** — полный PDF: `spike/legal_demo/risk_report.pdf`; образец договора: `spike/legal_demo/contract.pdf`
 5. **Коммерческое предложение** — `docs/presentations/ТКП_legal-firm.pdf`.
 6. **Как внедряем** — on-prem, приём документов (загрузка/папка/коннектор), роли, интеграция к их DMS/БД:
-   `deploy/legal/README.md`, `integrations/legal/CONNECTORS.md`.
+   `deploy/legal/README.md`, `legal_appliance/CONNECTORS.md` — оба в репозитории приложения.
 
 ## Artifact index
 | Что | Файл |
@@ -33,8 +38,8 @@ the actual pipeline on a sample contract with planted risks), on-prem, no extern
 | Скрин: составление | spike/legal_demo/app_draft.png |
 | Отчёт по рискам (PDF/PNG) | spike/legal_demo/risk_report.pdf / .png |
 | Образец договора | spike/legal_demo/contract.pdf |
-| Деплой + интеграция | deploy/legal/README.md |
-| Коннекторы (обследование) | integrations/legal/CONNECTORS.md |
+| Деплой + интеграция | legal-appliance: deploy/legal/README.md |
+| Коннекторы (обследование) | legal-appliance: legal_appliance/CONNECTORS.md |
 
 ## Talking points (honest)
 - **Суверенность**: всё на их сервере, данные не покидают контур (коммерческая тайна, 152-ФЗ).
@@ -46,6 +51,6 @@ the actual pipeline on a sample contract with planted risks), on-prem, no extern
 
 ## Pre-flight checklist
 - [ ] GGUF модели в `./models` (Apache-2.0 7B для платного показа).
-- [ ] `uvicorn integrations.legal.demo_entry:app` поднимается, `/health` ok, отчёт открывается.
+- [ ] `uvicorn legal_appliance.demo_entry:app` поднимается, `/health` ok, отчёт открывается.
 - [ ] PDF презентации и ТКП открываются; реквизиты/цены в ТКП заполнены (плейсхолдеры `[...]`).
 - [ ] (Если показываем логин) задать `LEGAL_USERS` во входе `webapp_entry`, а не в demo.
