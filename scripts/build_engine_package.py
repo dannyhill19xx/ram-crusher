@@ -30,15 +30,35 @@ CORE_MODULES = {
     "calc": ["ram_crusher_model.py"],
 }
 
-# Runtime dependencies of the engine. Narrower than service/requirements.txt on purpose: psycopg is
-# the club tenant's Postgres ETL and flashrank is the reranker, neither of which the engine's own
-# modules import.
-DEPENDENCIES = [
-    "pydantic==2.*",
-    "llama-cpp-python==0.3.*",
-    "snowballstemmer==2.*",
-    "httpx==0.27.*",
-]
+# Runtime dependencies, keyed by the name the code IMPORTS so the two can be compared mechanically.
+#
+# This list was wrong in one direction on 2026-08-06 and the comment above it asserted the opposite:
+# it claimed flashrank was excluded because "the engine's own modules do not import it", while
+# service/rerank.py imports it. Six packages were missing in total. Nothing failed, because the one
+# application consuming the wheel happens to declare four of them itself and the other two sit
+# behind lazy imports -- which is precisely how this stays invisible until a second consumer, or a
+# customer who calls PDF ingestion, hits an ImportError on a machine with no internet.
+#
+# Everything the packaged engine imports is declared, including the lazy ones. A lazy import is a
+# STARTUP-COST optimisation, not a statement that the package is optional: `detect_total_ram_bytes`
+# silently returns 0 without psutil, so the memory budget stops sizing itself and no one is told.
+# For an offline appliance, a package absent at the customer's site is the expensive failure; a few
+# MB of wheel is not. tests/test_engine_package.py asserts this equals the real import set.
+#
+# psycopg is deliberately absent: it is the club tenant's Postgres ETL and no shipped module
+# imports it. That exclusion is real -- it was the flashrank half of the claim that was false.
+DEPENDENCIES = {
+    "pydantic": "pydantic==2.*",                    # service/app.py, module scope
+    "fastapi": "fastapi==0.115.*",                  # service/app.py, module scope
+    "fastembed": "fastembed==0.4.*",                # service/embed.py, cache.py -- the index
+    "llama_cpp": "llama-cpp-python==0.3.*",         # service/llm.py, in-process backend
+    "httpx": "httpx==0.27.*",                       # service/llm.py, llama-server backend
+    "snowballstemmer": "snowballstemmer==2.*",      # ramcrusher/retriever.py, RU stemming
+    "flashrank": "flashrank==0.2.*",                # service/rerank.py, default reranker
+    "psutil": "psutil==6.*",                        # service/config.py, RAM detection
+    "pypdf": "pypdf==6.*",                          # service/documents.py, PDF ingestion
+    "docx": "python-docx==1.*",                     # service/documents.py, DOCX ingestion
+}
 
 PYPROJECT = '''\
 [build-system]
@@ -88,7 +108,7 @@ def main() -> int:
     stage(staging)
     (staging / "pyproject.toml").write_text(
         PYPROJECT.format(version=args.version,
-                         deps="\n".join(f'    "{d}",' for d in DEPENDENCIES)),
+                         deps="\n".join(f'    "{d}",' for d in sorted(DEPENDENCIES.values()))),
         encoding="utf-8")
 
     if args.stage_only:
