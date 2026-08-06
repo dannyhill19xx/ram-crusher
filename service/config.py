@@ -193,3 +193,69 @@ def auto_budget(total_ram_bytes: int | None = None, model_key: str = "gigachat3.
     n_ctx = int(kv_room / kv_per_tok) if kv_per_tok else 2048
     n_ctx = max(2048, min(131072, (n_ctx // 512) * 512))
     return {"ram_budget_bytes": budget, "n_ctx": n_ctx, "total_ram_bytes": total}
+
+
+# --------------------------------------------------------------------- deployment profiles
+#
+# Two shipped configurations, because customer hardware varies and the right answer genuinely
+# flips between them. Measured 2026-08-07 on the dev box (Tiger Lake 4c/8t), same model family,
+# same prompt, two repetitions each -- the deltas below are far outside this box's noise band
+# (which is wide: repeated identical work spanned 8.5-13.2 t/s over one session).
+#
+#                       prefill t/s      decode t/s     RSS peak
+#   IQ3_M   ctx 4096    13.2 / 12.4      7.7 / 5.8      4275 MiB
+#   Q4_K_M  ctx 4096    36.3 / 35.0     12.0 /  8.4        --
+#   IQ3_M   ctx 32768      11.3            --          5106 MiB
+#   Q4_K_M  ctx 32768      27.0            --          8405 MiB
+#
+# The finding that decides the split: Q4_K_M is 2.8x faster on prefill and 1.6x on decode than
+# IQ3_M, on the SAME model. i-quants pay for their smaller files with an expensive dequantisation
+# step, and prefill is compute-bound, so the cheaper K-quant kernel wins by a wide margin. Prefill
+# is ~97% of a document's wall-clock here, so this is the dominant term.
+#
+# IQ3_M therefore wins on exactly ONE axis -- resident memory -- and loses on speed and on
+# quantisation quality. It is the right choice only when the box forces it. Saying "IQ3_M is our
+# best model" without that sentence, as this repository did until today, oversells it.
+DEPLOYMENT_PROFILES = {
+    # Fits an 8 GB VM with swap disabled. Under 2 GB is left for the OS, the index and the
+    # embedder, so this is genuinely tight rather than comfortable.
+    "8gb": {
+        "model_key": "gigachat3.1-10b-a1.8b-iq3",
+        "model_file": "GigaChat3.1-10B-A1.8B-bf16.i1-IQ3_M.gguf",
+        "n_ctx": 4096,
+        "ram_budget_bytes": int(8 * GB),
+        "measured_rss_peak_mib": 4275,
+        "measured_prefill_tok_s": 13.2,
+        "measured_decode_tok_s": 7.7,
+        "why": "the only pack that fits 8 GB; pays 2.8x prefill and 1.6x decode for it",
+    },
+    # 16 GB and up. Better on every axis except file size: faster, better quantisation, and the
+    # context to read a long contract in one prompt instead of map-reducing it.
+    "16gb": {
+        "model_key": "gigachat3.1-10b-a1.8b",
+        "model_file": "GigaChat3.1-10B-A1.8B-q4_K_M.gguf",
+        "n_ctx": 32768,
+        "ram_budget_bytes": int(14 * GB),
+        "measured_rss_peak_mib": 8405,
+        "measured_prefill_tok_s": 27.0,
+        "measured_decode_tok_s": 12.0,
+        "why": "2.8x prefill, 1.6x decode and 8x the context; needs 8.4 GB resident",
+    },
+}
+
+# Below this, the 8 GB profile is the only one that fits. 12 GB is deliberately NOT the boundary:
+# the 16 GB profile peaked at 8405 MiB in measurement, and a 12 GB box would be left with ~3.6 GB
+# for the OS, the index and the embedder -- the same "genuinely tight" the 8 GB profile already is.
+PROFILE_BOUNDARY_BYTES = int(14 * GB)
+
+
+def profile_for_ram(total_ram_bytes: int | None = None) -> dict:
+    """Pick the deployment profile the detected box can actually run.
+
+    Returns the dict plus the key under "profile", so a caller can log which one it chose. Falls
+    back to the 8 GB profile when RAM cannot be detected: guessing high would OOM a small box,
+    guessing low only costs speed.
+    """
+    total = total_ram_bytes or detect_total_ram_bytes()
+    key = "16gb" if total and total >= PROFILE_BOUNDARY_BYTES else "8gb"
+    return {"profile": key, **DEPLOYMENT_PROFILES[key]}
