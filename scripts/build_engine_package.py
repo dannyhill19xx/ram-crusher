@@ -98,7 +98,10 @@ def stage(dest: pathlib.Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="0.1.0")
+    # Bumped to 0.1.1 on 2026-08-06 when six missing runtime dependencies were declared. The
+    # application pins `ramcrusher-engine==0.1.*`, so the two stay compatible; the bump exists so
+    # a vendored 0.1.0 is distinguishable from a wheel that actually installs its own dependencies.
+    ap.add_argument("--version", default="0.1.1")
     ap.add_argument("--out", default=str(REPO / "dist"))
     ap.add_argument("--stage-only", action="store_true",
                     help="lay out the package without building a wheel (for tests)")
