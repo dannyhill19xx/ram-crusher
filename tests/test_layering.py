@@ -157,55 +157,9 @@ def test_engine_default_labels_context_without_naming_anyone():
 
 
 # --------------------------------------------------------------------- delivery surface
-
-# The engine API the legal application consumes, measured 2026-08-06 against the extracted
-# repository (github.com/dannyhill19xx/legal-appliance) at the commit that split it out.
 #
-# Until the split this was checked from the other side: a test walked integrations/legal/ and
-# complained when it reached for something new. That direction is gone with the app. What replaces
-# it is the direction that now actually breaks someone -- the app is a SEPARATE repository pinned to
-# `ramcrusher-engine==0.1.*`, so renaming or removing any name below breaks a build we do not run
-# here, at a customer's site, with no import error anywhere in this repo to warn us.
-#
-# Fifteen names, nine modules. Two entries in the old list -- `Streamer` and `resolve_budget_unit` --
-# were already unused when it was measured: a frozen set nobody re-measures drifts in both
-# directions, so this one is asserted equal, not merely covered.
-LEGAL_API = {
-    "service.config": {"RagConfig"},
-    "service.documents": {"extract", "ingest_document", "pages_to_docs"},
-    "service.draft": {"draft_from_template"},
-    "service.extract": {"extract_fields"},
-    "service.llm": {"make_stream_fn", "make_token_counter"},
-    "service.rag": {"build_index", "retrieve_and_pack", "search_clauses"},
-    "service.review": {"review_document"},
-    "service.structure": {"clause_bodies", "clause_numbers_in"},
-    "service.summarize": {"map_reduce_summarize"},
-}
-
-
-def test_the_engine_still_exports_everything_the_extracted_app_imports():
-    """The delivery contract, checked by importing. A customer's appliance is the wrong place to
-    discover that a refactor renamed `retrieve_and_pack`."""
-    import importlib
-    missing = []
-    for module, names in sorted(LEGAL_API.items()):
-        try:
-            mod = importlib.import_module(module)
-        except Exception as exc:                    # noqa: BLE001 -- report, do not mask
-            missing.append(f"{module} does not import: {exc}")
-            continue
-        for name in sorted(names):
-            if not hasattr(mod, name):
-                missing.append(f"{module}.{name}")
-    assert not missing, (
-        "the legal application imports these and the engine no longer provides them:\n  "
-        + "\n  ".join(missing)
-        + "\nThe app is a separate repository; nothing else in this one will fail.")
-
-
-def test_the_delivery_contract_is_reachable_from_the_packaged_engine():
-    """Exporting the symbol is not enough -- the module carrying it has to be in the wheel. Every
-    module named above is under service/, which ships whole; this fails if one is ever moved out."""
-    for module in sorted(LEGAL_API):
-        path = ENGINE / f"{module.split('.', 1)[1]}.py"
-        assert path.exists(), f"{module} is in the delivery contract but not in service/"
+# Moved to tests/test_engine_api_contract.py on 2026-08-06. The 15 symbols the application imports
+# were checked here with `hasattr`, which answers "does the name exist" and nothing else -- a
+# parameter reordered or made required passes it and breaks the consumer. The contract file freezes
+# the call shape per symbol, and .github/workflows/engine-contract.yml runs the application's own
+# tests against a freshly built wheel for the half a signature cannot express.
