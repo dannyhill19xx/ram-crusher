@@ -118,11 +118,24 @@ def main() -> int:
         print(staging)
         return 0
 
-    r = subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", args.out],
+    # Resolved before use, because `build` runs with cwd=staging while the reporting loop below
+    # runs from wherever the script was invoked. A RELATIVE --out therefore meant two different
+    # directories: `--out dist` from CI put the wheel in .engine-build/dist/, the loop looked in
+    # ./dist/, found nothing, printed nothing and RETURNED ZERO. CI called that a successful build
+    # and failed one step later trying to install a file that was never there. The default is
+    # absolute, which is why this survived every local run.
+    out = pathlib.Path(args.out).resolve()
+
+    r = subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(out)],
                        cwd=staging)
     if r.returncode:
         return r.returncode
-    for w in sorted(pathlib.Path(args.out).glob("ramcrusher_engine-*.whl")):
+
+    built = sorted(out.glob("ramcrusher_engine-*.whl"))
+    if not built:
+        print(f"build reported success but produced no wheel in {out}", file=sys.stderr)
+        return 1
+    for w in built:
         print(f"{w}  {w.stat().st_size / 1024:.0f} KB")
     return 0
 
