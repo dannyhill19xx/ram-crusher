@@ -33,6 +33,11 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      # `--out dist` is RELATIVE on purpose. The first run of this job failed here: `build` runs
+      # with cwd=.engine-build while the script's reporting loop ran from the repository root, so a
+      # relative path meant two different directories, the wheel landed in .engine-build/dist/ and
+      # the script returned zero having printed nothing. Keeping the relative form is what keeps
+      # this job exercising the fix; an absolute path would pass either way.
       - name: Build the engine wheel
         run: |
           python -m pip install --upgrade pip build
