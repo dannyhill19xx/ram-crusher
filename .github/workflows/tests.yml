@@ -19,3 +19,46 @@ jobs:
           pip install -r service/requirements.txt
       - name: Run test suite
         run: python -m pytest -q
+
+  # tests/test_engine_package.py checks the STAGED tree, which is where the allow-list lives but
+  # not what a customer installs. This builds the actual wheel and installs it into an environment
+  # holding nothing else, so a packaging mistake -- a module left out of `packages`, a dependency
+  # that does not resolve -- fails here instead of on an offline appliance.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Build the engine wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python scripts/build_engine_package.py --out dist
+
+      - name: Install it with nothing else on the path
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install --upgrade pip
+          /tmp/clean/bin/pip install dist/ramcrusher_engine-*.whl
+
+      # Imported from /tmp so the repository checkout cannot satisfy an import the wheel forgot.
+      - name: The packaged engine must import on its own
+        run: |
+          cd /tmp
+          /tmp/clean/bin/python -c "
+          import service.rag, service.config, service.structure, service.llm
+          import service.documents, service.extract, service.review, service.summarize, service.draft
+          import service.app
+          import ramcrusher.budget, ramcrusher.store, ramcrusher.retriever, ramcrusher.policy
+          import calc.ram_crusher_model
+          print('every module in the delivery contract imports from the installed wheel')
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ramcrusher-engine-wheel
+          path: dist/*.whl
+          retention-days: 30
