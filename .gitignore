@@ -21,6 +21,12 @@ corpus.txt
 
 vendor/
 
+# Build products of scripts/build_engine_package.py: the staging tree and the wheel.
+# Both are derived from the source and are rebuilt on demand; a committed wheel goes stale
+# silently, which is the failure mode a versioned dependency exists to avoid.
+.engine-build/
+dist/
+
 logs/
 bench/results/*.json
 !bench/results/baseline.json

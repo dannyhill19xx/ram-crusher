@@ -187,8 +187,61 @@ def test_the_legal_app_uses_a_small_frozen_engine_api():
         f"Either add it to the documented API or keep it inside the app.")
 
 
-def test_research_core_is_not_needed_to_run_the_legal_app():
-    """Why the crown jewels never enter the customer's box: the app does not reference them."""
+# The research-core modules the ENGINE genuinely needs, and therefore the only ones that travel
+# with a delivery. Measured 2026-08-06 by walking the transitive import closure from the legal app:
+#
+#   service/config.py -> calc.ram_crusher_model (ModelProfile), ramcrusher.budget (MemoryBudget)
+#   service/rag.py    -> ramcrusher.store, ramcrusher.retriever, ramcrusher.policy
+#
+# 4 of ramcrusher's 22 modules and 1 of calc's. What does NOT travel is the part that matters:
+# sparse_attn, kvpages, gc_collector, kv_offload, swarm, sybil, reputation, tiered, head_gate --
+# the crown jewels stay home. What travels is plumbing: a store, a retriever, a knapsack policy,
+# a memory budget, a model profile.
+DELIVERED_CORE = {"ramcrusher.budget", "ramcrusher.store", "ramcrusher.retriever",
+                  "ramcrusher.policy", "calc.ram_crusher_model"}
+
+
+def _transitive_service_closure():
+    """Every service/ module reachable from the legal app, following service->service imports."""
+    seen, queue = set(), []
+    for path in _py_files(REPO / "integrations" / "legal"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("service."):
+                queue.append(node.module.split(".")[1])
+    while queue:
+        mod = queue.pop()
+        if mod in seen:
+            continue
+        seen.add(mod)
+        f = ENGINE / f"{mod}.py"
+        if not f.exists():
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"), filename=str(f))):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("service."):
+                queue.append(node.module.split(".")[1])
+    return seen
+
+
+def _core_modules_reached():
+    reached = set()
+    for mod in _transitive_service_closure():
+        f = ENGINE / f"{mod}.py"
+        if not f.exists():
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"), filename=str(f))):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            for n in names:
+                if n.split(".")[0] in {"ramcrusher", "calc"}:
+                    reached.add(".".join(n.split(".")[:2]))
+    return reached
+
+
+def test_the_legal_app_does_not_reach_the_research_core_directly():
     legal = REPO / "integrations" / "legal"
     if not legal.exists():
         pytest.skip("legal app not present")
@@ -196,3 +249,38 @@ def test_research_core_is_not_needed_to_run_the_legal_app():
         imported = _imported_top_levels(path)
         assert not (imported & {"ramcrusher", "calc"}), \
             f"{path.relative_to(REPO)} pulls the research core into a customer delivery"
+
+
+def test_only_the_documented_core_modules_travel_with_a_delivery():
+    """The claim this file used to make -- "the crown jewels never enter the customer's box" -- was
+    checked only against the app's DIRECT imports, and was false as written: the ENGINE pulls the
+    core, so running the app requires it. What is true, and is what now gets asserted, is that the
+    set it pulls is small, named, and contains no research module.
+
+    A new core dependency inside service/ is a delivery decision, not an implementation detail: it
+    decides what leaves the building. This makes it a build failure instead of a discovery."""
+    legal = REPO / "integrations" / "legal"
+    if not legal.exists():
+        pytest.skip("legal app not present")
+    unexpected = _core_modules_reached() - DELIVERED_CORE
+    assert not unexpected, (
+        f"the engine acquired a new research-core dependency: {sorted(unexpected)}. Every one of "
+        f"these ships to the customer with the app -- add it to DELIVERED_CORE deliberately, or "
+        f"keep it out of service/.")
+
+
+def test_the_documented_set_is_not_stale():
+    """A name left in DELIVERED_CORE after the dependency is gone quietly widens what may ship."""
+    legal = REPO / "integrations" / "legal"
+    if not legal.exists():
+        pytest.skip("legal app not present")
+    assert _core_modules_reached() == DELIVERED_CORE, (
+        "DELIVERED_CORE no longer matches what the engine actually reaches")
+
+
+def test_the_delivered_core_carries_no_research_module():
+    """The half that actually protects the crown jewels."""
+    research = {"sparse_attn", "kvpages", "gc_collector", "kv_offload", "swarm", "sybil",
+                "reputation", "tiered", "head_gate", "diloco", "placement", "probes", "net"}
+    for dotted in DELIVERED_CORE:
+        assert dotted.split(".")[1] not in research, f"{dotted} is research, not plumbing"
