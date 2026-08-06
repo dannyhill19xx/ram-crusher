@@ -1,0 +1,93 @@
+name: engine contract
+
+# Runs the LEGAL APPLICATION's own test suite against a wheel built from this branch.
+#
+# tests/test_engine_api_contract.py freezes the call shape of the 15 symbols the application
+# imports, which is everything a signature can express and nothing more. It cannot see that
+# `search_clauses` started returning `clause_num` where it used to return `clause_nums`, or that
+# `retrieve_and_pack` changed the order of its tuple. The only thing that catches those is running
+# the consumer, and the consumer is a different repository.
+#
+# Heavy on purpose: llama-cpp-python has no manylinux wheel and compiles from source. Restricted to
+# pull requests into master and manual runs rather than every push.
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  # A job that quietly skips when a secret is missing is the same failure as a CI run that
+  # collects zero tests: green, and testing nothing. This one always runs and says so out loud.
+  configured:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          TOKEN: ${{ secrets.LEGAL_APPLIANCE_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "The legal application's suite will run against this branch's engine."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            MSG="LEGAL_APPLIANCE_TOKEN is not set, so the legal application's tests did NOT run against this branch's engine. Signature freezing still ran, but return-shape changes are unguarded. Fix: create a fine-grained PAT with Contents:read on dannyhill19xx/legal-appliance and add it as a repository secret of that name."
+            echo "::warning title=Cross-repo contract check did not run::$MSG"
+            echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  application-tests:
+    needs: configured
+    if: needs.configured.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@v4
+        with:
+          path: engine
+
+      - name: Check out the legal application
+        uses: actions/checkout@v4
+        with:
+          repository: dannyhill19xx/legal-appliance
+          token: ${{ secrets.LEGAL_APPLIANCE_TOKEN }}
+          path: app
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Build a wheel from this branch
+        working-directory: engine
+        run: |
+          python -m pip install --upgrade pip build
+          python scripts/build_engine_package.py --out "$GITHUB_WORKSPACE/dist"
+
+      # The freshly built wheel replaces the one the application vendors. That substitution IS the
+      # test: the app's suite passing against vendor/*.whl only proves it agrees with a wheel built
+      # some time ago.
+      #
+      # The engine goes in first, so `pip install -e .` finds `ramcrusher-engine==0.1.*` already
+      # satisfied and leaves it alone. Listing the app's dependencies here instead would duplicate
+      # its manifest, which is the drift its own test_declared_dependencies.py exists to prevent.
+      # If the built version ever falls outside the pin, pip reaches for an index that does not
+      # have this package and fails -- correctly, because that IS the integration break.
+      - name: Install the application against the fresh engine
+        working-directory: app
+        run: |
+          pip install "$GITHUB_WORKSPACE"/dist/ramcrusher_engine-*.whl
+          pip install -e ".[dev,postgres]"
+
+      - name: Which engine is actually installed
+        run: |
+          python -c "
+          import importlib.metadata as md, service
+          print('ramcrusher-engine', md.version('ramcrusher-engine'), 'from', service.__file__)
+          "
+
+      - name: Run the application's suite against it
+        working-directory: app
+        run: python -m pytest -q
