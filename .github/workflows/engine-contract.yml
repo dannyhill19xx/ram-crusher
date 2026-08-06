@@ -26,14 +26,14 @@ jobs:
     steps:
       - id: check
         env:
-          TOKEN: ${{ secrets.LEGAL_APPLIANCE_TOKEN }}
+          KEY: ${{ secrets.LEGAL_APPLIANCE_SSH_KEY }}
         run: |
-          if [ -n "$TOKEN" ]; then
+          if [ -n "$KEY" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "The legal application's suite will run against this branch's engine."
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            MSG="LEGAL_APPLIANCE_TOKEN is not set, so the legal application's tests did NOT run against this branch's engine. Signature freezing still ran, but return-shape changes are unguarded. Fix: create a fine-grained PAT with Contents:read on dannyhill19xx/legal-appliance and add it as a repository secret of that name."
+            MSG="LEGAL_APPLIANCE_SSH_KEY is not set, so the legal application's tests did NOT run against this branch's engine. Signature freezing still ran, but return-shape changes are unguarded. Fix: add a read-only deploy key for dannyhill19xx/legal-appliance and store its private half as a repository secret of that name."
             echo "::warning title=Cross-repo contract check did not run::$MSG"
             echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -48,11 +48,16 @@ jobs:
         with:
           path: engine
 
+      # A read-only DEPLOY KEY rather than a personal access token. A PAT carries the whole
+      # account: any token able to read this private repository can read every other one, and a
+      # leaked CI log or a compromised action would take the lot. A deploy key reaches exactly one
+      # repository, cannot write to it, and is revoked by deleting it from that repository's
+      # settings without disturbing anything else.
       - name: Check out the legal application
         uses: actions/checkout@v4
         with:
           repository: dannyhill19xx/legal-appliance
-          token: ${{ secrets.LEGAL_APPLIANCE_TOKEN }}
+          ssh-key: ${{ secrets.LEGAL_APPLIANCE_SSH_KEY }}
           path: app
 
       - uses: actions/setup-python@v5
