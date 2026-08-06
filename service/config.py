@@ -35,13 +35,22 @@ MODELS = {
     # decode 15.0 t/s vs the 7B's 7.3 while being a LARGER 10.67B model -- decode reads only
     # the ~1.8B active params. See docs/optimization/2026-07-29-moe-gigachat.md).
     # Metadata read from the GGUF: block_count 26, head_count_kv 1, key_length 576,
-    # value_length 512, kv_lora_rank 512, 64 experts / 4 used + 1 shared.
-    # head_dim=544 is a MODELLING CONVENTION, not a real head size: kv_growing_bytes_per_token
-    # computes 2*layers*kv_heads*head_dim*dtype, which assumes K and V share a dimension. MLA's
-    # do not (K=576, V=512), so head_dim is set to their mean and the formula's factor 2
-    # reconstructs the true 1088 elements per layer per token.
+    # value_length 512, kv_lora_rank 512, 64 experts / 4 used + 1 shared, context_length 262144.
+    #
+    # head_dim=288 is a MODELLING CONVENTION, not a real head size: kv_growing_bytes_per_token
+    # computes 2*layers*kv_heads*head_dim*dtype, so head_dim must be set to half of whatever is
+    # actually stored per layer per token.
+    #
+    # It was 544 (the mean of K=576 and V=512, reconstructing 1088) until 2026-08-06, on the
+    # assumption that MLA stores K and V separately. MEASURED against llama.cpp, it does not:
+    #     llama_kv_cache: size = 936.00 MiB (32768 cells, 26 layers), K (f16): 936.00 MiB,
+    #                                                                V (f16):   0.00 MiB
+    # 936 MiB / 32768 / 26 = 1152 bytes = 576 elements. Only the compressed K latent is stored and
+    # V is reconstructed from it, so 288*2 = 576 is right and 544 over-reserved KV by 1.89x --
+    # 1768 MiB claimed against 936 MiB real at 32k. It erred safe (the never-swap guard reserved
+    # too much), which is exactly why nothing caught it.
     "gigachat3.1-10b-a1.8b": ModelProfile(
-        name="gigachat3.1-10b-a1.8b-q4_K_M", n_layers=26, n_kv_heads=1, head_dim=544,
+        name="gigachat3.1-10b-a1.8b-q4_K_M", n_layers=26, n_kv_heads=1, head_dim=288,
         dtype_bytes=2.0, weight_bytes=6_474_702_976,
         # Bytes read per decode step. Derived from the advertised active/total param ratio
         # (1.8B of 10.67B) applied to the quantized file size -- an estimate, not a measurement;
@@ -54,7 +63,7 @@ MODELS = {
     # 5.04 GB resident (114% -- the Q4 pack measured 149%), which is what lets a 10.7 B model sit
     # on the 8 GB target at all.
     "gigachat3.1-10b-a1.8b-iq3": ModelProfile(
-        name="gigachat3.1-10b-a1.8b-i1-IQ3_M", n_layers=26, n_kv_heads=1, head_dim=544,
+        name="gigachat3.1-10b-a1.8b-i1-IQ3_M", n_layers=26, n_kv_heads=1, head_dim=288,
         dtype_bytes=2.0, weight_bytes=4_756_340_736,
         active_weight_bytes=int(4_756_340_736 * 1.8 / 10.67)),
 }
@@ -62,8 +71,14 @@ MODELS = {
 
 @dataclass
 class RagConfig:
-    model_key: str = os.getenv("RAG_MODEL", "qwen2.5-7b")
-    model_path: str = os.getenv("RAG_MODEL_PATH", "models/qwen2.5-7b-instruct-q4_k_m.gguf")
+    # Default model, switched from qwen2.5-7b on 2026-08-06. GigaChat wins on four measured axes
+    # at once: decode 15.0 t/s against the 7B's 7.3 (MoE reads ~1.8B active of 10.67B), a smaller
+    # resident footprint (5.04 GB, 114% of file, against the Q4 pack's 149%), a Russian-native
+    # tokenizer, and MIT rather than Apache-2.0. It also declares 262144 tokens of context where
+    # the 7B declares 32768 -- which is the regime this project exists for.
+    model_key: str = os.getenv("RAG_MODEL", "gigachat3.1-10b-a1.8b-iq3")
+    model_path: str = os.getenv("RAG_MODEL_PATH",
+                                "models/GigaChat3.1-10B-A1.8B-bf16.i1-IQ3_M.gguf")
     # RAM the sidecar is allowed to use (must match the container mem_limit).
     ram_budget_bytes: int = int(float(os.getenv("RAG_RAM_BUDGET_GB", "8")) * GB)
     # RAG context budget: small => fast TTFT, but too small clips chunks and starves grounding
@@ -101,10 +116,15 @@ class RagConfig:
     # (it read "Контекст из базы клуба:" until 2026-07-31, so the legal appliance told the model its
     # contract evidence came from a social club). A tenant overrides it in their own config.
     context_lead: str = os.getenv("RAG_CONTEXT_LEAD", "Контекст:")
-    # Chat template for the instruct model. "chatml" is correct for Qwen/RuadaptQwen3 (fixes the
-    # system-prompt leak + looping seen with raw completion). Empty -> llama.cpp auto-detects
-    # from the GGUF's embedded chat_template.
-    chat_format: str = os.getenv("RAG_CHAT_FORMAT", "chatml")          # decode (memory-bound): physical cores
+    # Chat template. Empty means "use the template embedded in the GGUF", which is the only
+    # template guaranteed to match the weights; naming one here is a guess about the model.
+    #
+    # The default was "chatml" until 2026-08-06 and it is WRONG for GigaChat, measured: chatml's
+    # <|im_end|> is not this model's stop token, so decoding never terminates and the answer
+    # degenerates into the same sentence repeated until max_tokens. It looks like a correct answer
+    # if you read only the first line. The GGUF's own template answered in 18 tokens and stopped.
+    # "chatml" remains available for models whose GGUF carries no template.
+    chat_format: str = os.getenv("RAG_CHAT_FORMAT", "")
     threads_batch: int = int(os.getenv("RAG_THREADS_BATCH", "4"))  # prefill (compute-bound)
     # Prompt-lookup (n-gram) decoding: lossless, but CPU gain is workload-dependent and
     # measured SLOWER in one local test — default OFF; enable (e.g. 10) only if a VM
@@ -159,13 +179,13 @@ def detect_total_ram_bytes() -> int:
         return 0
 
 
-def auto_budget(total_ram_bytes: int | None = None, model_key: str = "qwen2.5-7b") -> dict:
+def auto_budget(total_ram_bytes: int | None = None, model_key: str = "gigachat3.1-10b-a1.8b-iq3") -> dict:
     """Size the appliance to the detected box so it 'just works' without hand-tuning: reserve OS +
     page-cache headroom, fit the model weights, give the rest to the KV context. Returns
     {ram_budget_bytes, n_ctx, total_ram_bytes}. n_ctx is clamped to [2048, 131072] and a multiple of
     512. If the weights don't fit the budget, n_ctx floors at 2048 (caller should pick a smaller model)."""
     total = total_ram_bytes or detect_total_ram_bytes() or int(8 * GB)
-    m = MODELS.get(model_key, MODELS["qwen2.5-7b"])
+    m = MODELS.get(model_key, MODELS["gigachat3.1-10b-a1.8b-iq3"])
     os_headroom = max(int(1.5 * GB), int(0.15 * total))            # OS + page cache room
     budget = max(int(2 * GB), total - os_headroom)
     kv_per_tok = 2 * m.n_layers * m.n_kv_heads * m.head_dim * m.dtype_bytes   # GQA-aware bytes/token
