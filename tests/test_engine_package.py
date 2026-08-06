@@ -24,12 +24,39 @@ RESEARCH = {"sparse_attn", "kvpages", "gc_collector", "kv_offload", "swarm", "sy
             "session", "engine", "cli", "window", "gguf_meta"}
 
 
-def _allow_list():
+def _builder_constant(name):
     tree = ast.parse(BUILDER.read_text(encoding="utf-8"), filename=str(BUILDER))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "CORE_MODULES":
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
             return ast.literal_eval(node.value)
-    raise AssertionError("CORE_MODULES not found in the builder")
+    raise AssertionError(f"{name} not found in the builder")
+
+
+def _allow_list():
+    return _builder_constant("CORE_MODULES")
+
+
+def _third_party_imports(staged):
+    """Every non-stdlib, non-engine top-level package the staged tree imports, lazy ones included.
+
+    Lazy imports are the whole reason this needs a test. A package imported inside a function does
+    not fail at install time or at `import service.x` -- it fails the first time a customer calls
+    the feature, on a machine with no internet.
+    """
+    local = {"service", "ramcrusher", "calc"}
+    found = {}
+    for f in sorted(staged.rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"), filename=str(f))):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            for n in names:
+                top = n.split(".")[0]
+                if top not in sys.stdlib_module_names and top not in local:
+                    found.setdefault(top, set()).add(str(f.relative_to(staged)))
+    return found
 
 
 @pytest.fixture(scope="module")
@@ -96,6 +123,29 @@ def test_the_allow_list_has_nothing_the_engine_stopped_using(staged):
                     used.add((parts[0], f"{parts[1]}.py"))
     listed = {(pkg, m) for pkg, mods in _allow_list().items() for m in mods}
     assert listed == used, f"allow-list vs actual imports differ: {sorted(listed ^ used)}"
+
+
+def test_every_package_the_engine_imports_is_declared_as_a_dependency(staged):
+    """The failure this catches actually shipped. DEPENDENCIES named four packages while the
+    packaged engine imported ten: fastapi (module scope in service/app.py), fastembed, flashrank,
+    psutil, pypdf and python-docx were all missing, and the builder's own comment claimed flashrank
+    was excluded because no shipped module imported it -- service/rerank.py does.
+
+    It stayed invisible because the single consuming application declares four of them in its own
+    pyproject and the rest are lazy. A second consumer, or a customer calling PDF ingestion inside
+    an offline appliance, is where it would have surfaced.
+    """
+    undeclared = {k: sorted(v) for k, v in _third_party_imports(staged).items()
+                  if k not in _builder_constant("DEPENDENCIES")}
+    assert not undeclared, (
+        f"the packaged engine imports these but the wheel does not require them: {undeclared}")
+
+
+def test_no_dependency_is_declared_that_the_engine_stopped_importing(staged):
+    """A stale requirement drags a package -- and its licence, and its size -- into every delivery
+    for no reason. psycopg was correctly kept out on exactly this ground."""
+    stale = set(_builder_constant("DEPENDENCIES")) - set(_third_party_imports(staged))
+    assert not stale, f"declared but never imported by the packaged engine: {sorted(stale)}"
 
 
 def test_the_packaged_engine_imports_without_the_rest_of_the_repo(staged):
