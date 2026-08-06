@@ -23,13 +23,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A job that quietly skips when a secret is missing is the same failure as a CI run that
-  # collects zero tests: green, and testing nothing. This one always runs and says so out loud.
-  configured:
+  application-tests:
     runs-on: ubuntu-latest
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
     steps:
+      # The secret check was a SEPARATE JOB with `needs:` until 2026-08-06, so this heavy job only
+      # entered the queue after that one finished -- and was cancelled at exactly 15m02 with zero
+      # steps, twice, having never been assigned a runner, while the jobs that queued immediately
+      # ran fine. Serialising a 7-minute job behind a 3-second one bought nothing and cost it its
+      # place in the queue.
+      #
+      # The reason the gate existed still holds: a job that quietly skips when a secret is missing
+      # is the same failure as a CI run that collects zero tests -- green, and testing nothing. So
+      # it is still loud, just no longer a separate job. Every step below is conditional on it.
       - id: check
         env:
           KEY: ${{ secrets.LEGAL_APPLIANCE_SSH_KEY }}
@@ -44,12 +49,8 @@ jobs:
             echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  application-tests:
-    needs: configured
-    if: needs.configured.outputs.ready == 'true'
-    runs-on: ubuntu-latest
-    steps:
       - name: Check out the engine
+        if: steps.check.outputs.ready == 'true'
         uses: actions/checkout@v4
         with:
           path: engine
@@ -60,6 +61,7 @@ jobs:
       # repository, cannot write to it, and is revoked by deleting it from that repository's
       # settings without disturbing anything else.
       - name: Check out the legal application
+        if: steps.check.outputs.ready == 'true'
         uses: actions/checkout@v4
         with:
           repository: dannyhill19xx/legal-appliance
@@ -67,11 +69,13 @@ jobs:
           path: app
 
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.ready == 'true'
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Build a wheel from this branch
+        if: steps.check.outputs.ready == 'true'
         working-directory: engine
         run: |
           python -m pip install --upgrade pip build
@@ -87,12 +91,14 @@ jobs:
       # If the built version ever falls outside the pin, pip reaches for an index that does not
       # have this package and fails -- correctly, because that IS the integration break.
       - name: Install the application against the fresh engine
+        if: steps.check.outputs.ready == 'true'
         working-directory: app
         run: |
           pip install "$GITHUB_WORKSPACE"/dist/ramcrusher_engine-*.whl
           pip install -e ".[dev,postgres]"
 
       - name: Which engine is actually installed
+        if: steps.check.outputs.ready == 'true'
         run: |
           python -c "
           import importlib.metadata as md, service
@@ -100,5 +106,6 @@ jobs:
           "
 
       - name: Run the application's suite against it
+        if: steps.check.outputs.ready == 'true'
         working-directory: app
         run: python -m pytest -q
