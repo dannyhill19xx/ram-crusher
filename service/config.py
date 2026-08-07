@@ -208,14 +208,23 @@ def auto_budget(total_ram_bytes: int | None = None, model_key: str = "gigachat3.
 #   IQ3_M   ctx 32768      11.3            --          5106 MiB
 #   Q4_K_M  ctx 32768      27.0            --          8405 MiB
 #
-# The finding that decides the split: Q4_K_M is 2.8x faster on prefill and 1.6x on decode than
-# IQ3_M, on the SAME model. i-quants pay for their smaller files with an expensive dequantisation
-# step, and prefill is compute-bound, so the cheaper K-quant kernel wins by a wide margin. Prefill
-# is ~97% of a document's wall-clock here, so this is the dominant term.
+# The finding that decides the split: on the in-process (mainline llama.cpp) path Q4_K_M is 2.8x
+# faster on prefill and 1.6x on decode than IQ3_M, on the SAME model, because i-quants pay for
+# their smaller files with an expensive dequantisation step and prefill is compute-bound.
 #
-# IQ3_M therefore wins on exactly ONE axis -- resident memory -- and loses on speed and on
-# quantisation quality. It is the right choice only when the box forces it. Saying "IQ3_M is our
-# best model" without that sentence, as this repository did until today, oversells it.
+# THAT IS A PROPERTY OF THE RUNTIME, NOT OF THE FORMAT -- established the next day and left here
+# because it is the more useful warning. Measured 2026-08-07 with llama-bench against the
+# ik_llama.cpp fork's IQK kernels (see native/build_ik_llama.sh):
+#
+#                        prefill pp512      decode tg32
+#     fork    / IQ3_M        73.65             7.35
+#     mainline/ IQ3_M        12.65             7.80
+#     fork    / Q4_K_M       69.12            16.03
+#     mainline/ Q4_K_M       40.94            18.64
+#
+# Under the fork IQ3_M is the FASTER of the two packs. So the "IQ3_M is the slow one" sentence is
+# true of the shipped runtime and false in general, and anyone re-measuring these profiles must do
+# it per RUNTIME. What survives unconditionally: IQ3_M is the only pack that fits 8 GB.
 DEPLOYMENT_PROFILES = {
     # Fits an 8 GB VM with swap disabled. Under 2 GB is left for the OS, the index and the
     # embedder, so this is genuinely tight rather than comfortable.
