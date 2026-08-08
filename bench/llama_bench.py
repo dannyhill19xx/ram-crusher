@@ -42,6 +42,16 @@ _HINT_DIRS = (
 )
 _HINT_NAMES = ("llama-bench.exe", "llama-bench")
 
+# Warmup-flag conventions differ between binaries this project uses:
+#   - Mainline llama.cpp (~/lcbin/b*) accepts ``--no-warmup``; ``-w`` is unknown.
+#   - The ik_llama.cpp fork (`/d/ik_llama/build/bin/llama-bench.exe`, the +5.8x prefill
+#     build adopted 2026-08-07) accepts ``-w 0`` / ``--warmup 0``; ``--no-warmup`` errors
+#     with "invalid parameter for argument: --no-warmup".
+# One flag string cannot cover both, so the harness probes each binary's ``--help`` once
+# and picks the compatible spelling. Filed 2026-08-08 after the harness's hardcoded
+# ``--no-warmup`` blocked measuring the very fork whose adoption it was supposed to record.
+_WARMUP_OFF_CACHE = {}
+
 
 def find_binary(hint=None):
     """Locate a ``llama-bench`` binary, or return None.
@@ -87,6 +97,38 @@ def _direct_candidates(hint):
     if envp:
         out.append(envp)
     return out
+
+
+def _warmup_off_flag(bin_path):
+    """Return the flag arg list that disables warmup on ``bin_path``.
+
+    Mainline uses ``--no-warmup``; the ik_llama.cpp fork uses ``-w 0``. Detected once by
+    scraping ``--help`` for the mainline long form; the answer is cached per binary path
+    so a `bench sweep` doesn't invoke ``--help`` on every cell.
+    """
+    key = str(bin_path)
+    cached = _WARMUP_OFF_CACHE.get(key)
+    if cached is not None:
+        return list(cached)
+    try:
+        # ``--help`` on both binaries prints to stdout on some builds and stderr on others;
+        # combine and search once. 10s is generous — this call is a cheap ``--help`` dump.
+        proc = subprocess.run([str(bin_path), "--help"], capture_output=True, text=True,
+                              timeout=10)
+        text = (proc.stdout or "") + (proc.stderr or "")
+    except Exception:
+        # Probe failure -> assume mainline flag; run_native will surface the real error
+        # from the actual invocation, not from a --help hiccup on an exotic binary.
+        text = ""
+    if "--no-warmup" in text:
+        flag = ["--no-warmup"]
+    else:
+        # Fork accepts ``-w 0``. If neither form is documented, we still prefer ``-w 0``
+        # because a bogus flag is caught by the binary's argparse-equivalent, which yields
+        # a clean RuntimeError from run_native, not a silent misconfiguration.
+        flag = ["-w", "0"]
+    _WARMUP_OFF_CACHE[key] = tuple(flag)
+    return list(flag)
 
 
 def _pack_tests(tests):
@@ -180,7 +222,7 @@ def run_native(model_path, ctx_tokens=512, gen_tokens=32, threads=None, repeats=
         return {"_error": f"model file not found: {model_path}"}
     cmd = [bin_, "-m", str(model_path), "-p", str(int(ctx_tokens)),
            "-n", str(int(gen_tokens)), "-r", str(int(repeats)),
-           "--no-warmup", "-o", "json"]
+           *_warmup_off_flag(bin_), "-o", "json"]
     if threads is not None:
         cmd.extend(["-t", str(int(threads))])
     for arg in extra_args:
