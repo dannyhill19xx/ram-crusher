@@ -33,11 +33,25 @@ def test_kv_estimate_matches_the_engine_formula_for_a_gqa_model():
 
 
 def test_mla_profile_reconstructs_the_true_per_token_kv_size():
-    """MLA stores K=576 and V=512 elements per layer per token (1088 total). The dense formula
-    assumes K and V share a dimension, so head_dim is set to their mean and the factor 2 rebuilds
-    the real total -- this test is what makes that modelling convention safe to rely on."""
+    """MLA stores ONE compressed latent of 576 elements per layer per token, and reconstructs both
+    K and V from it. The dense formula assumes K and V share a dimension, so head_dim is set to
+    half of what is really stored and the factor 2 rebuilds it.
+
+    This test asserted 26 * (576 + 512) until 2026-08-06, on the assumption that K and V were
+    cached separately. llama.cpp says otherwise, at three context sizes:
+
+        4096 cells -> 117.00 MiB   K (f16): 117.00 MiB, V (f16): 0.00 MiB
+        8192 cells -> 234.00 MiB   K (f16): 234.00 MiB, V (f16): 0.00 MiB
+       32768 cells -> 936.00 MiB   K (f16): 936.00 MiB, V (f16): 0.00 MiB
+
+    All three are exactly 26 * 576 * 2 bytes per token. V is never allocated.
+
+    Caveat worth knowing before trusting this: it is a property of llama.cpp's MLA path, not of the
+    GGUF. A build that materialised K and V would double the cache and the never-swap guard would
+    then UNDER-count. If the KV line above ever prints a non-zero V, this profile is wrong."""
     m = MODELS["gigachat3.1-10b-a1.8b"]
-    assert kv_growing_bytes_per_token(m) == 26 * (576 + 512) * 2.0
+    assert kv_growing_bytes_per_token(m) == 26 * 576 * 2.0
+    assert kv_cache_bytes(m, 4096) == pytest.approx(117 * 2 ** 20, rel=0.01)
 
 
 def test_mla_kv_is_far_cheaper_than_per_head_attention_would_be():
@@ -48,16 +62,25 @@ def test_mla_kv_is_far_cheaper_than_per_head_attention_would_be():
     assert kv_growing_bytes_per_token(mla) < per_head_equivalent / 3
 
 
-def test_mla_is_NOT_cheaper_per_token_than_the_gqa_baseline():
-    """Pins a correction made on 2026-07-30. The MoE was introduced with the claim that MLA
-    makes long context cheap; measured against the GQA-4 7B the per-token KV cost is within
-    1.5%. MLA saves against PER-HEAD attention (test above), and this model spends the saving
-    on a larger latent. Its long-context edge is the 262k trained window, not a smaller cache.
-    If a future profile really does have a cheaper cache, this test should be updated with the
-    new numbers -- not deleted, because the misconception is the thing being guarded against."""
+def test_mla_is_about_half_the_gqa_baseline_and_still_grows_linearly():
+    """Two misconceptions, guarded in both directions, because this profile has now been wrong
+    in each of them.
+
+    Until 2026-07-30 the MoE was described as making long context cheap, full stop. That was
+    corrected to "MLA is NOT cheaper than the GQA-4 7B" -- which over-corrected, because it rested
+    on K and V being cached separately. Measured against llama.cpp they are not: 29 952 bytes per
+    token against the 7B's 57 344, i.e. 52%.
+
+    So MLA IS about half the baseline. What it is NOT is free: the cache still grows linearly, and
+    at the 262k window this model advertises it reaches 7.3 GiB -- more than the weights. Halving
+    a linear cost does not change the regime, it postpones it, and every "long context is cheap
+    now" claim has to survive that sentence."""
     mla = kv_growing_bytes_per_token(MODELS["gigachat3.1-10b-a1.8b"])
     gqa = kv_growing_bytes_per_token(MODELS["qwen2.5-7b"])
-    assert abs(mla - gqa) / gqa < 0.015
+    assert 0.45 < mla / gqa < 0.60, f"MLA/GQA per-token ratio is {mla / gqa:.3f}"
+    # Still linear, and still bigger than the weights at the advertised window.
+    assert kv_cache_bytes(MODELS["gigachat3.1-10b-a1.8b-iq3"], 262144) > \
+        MODELS["gigachat3.1-10b-a1.8b-iq3"].weight_bytes
 
 
 def test_moe_weights_do_not_fit_the_8gb_production_vm():
