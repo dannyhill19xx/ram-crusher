@@ -24,6 +24,24 @@
 # Decode is the one axis where mainline wins (6% on IQ3_M, 14% on Q4_K_M). It loses anyway on the
 # workload we actually run.
 #
+# RE-RUN THROUGH THE PROJECT'S OWN HARNESS on 2026-08-09 (`bench sweep --engine native
+# --llama-bench-bin ...`, threads=4,6,8, 3 repeats each), which is the version of this measurement
+# that had to survive a gate rather than my say-so. Both runs came back
+# `contaminated = True` -- on 486 and 398 load samples, so a real verdict rather than the
+# single-sample rumour the gate used to emit -- because this box was running an editor, a browser,
+# a VPN and Defender throughout. Absolute numbers from a contaminated run are not trustworthy.
+#
+# The RATIO is, because contention hits both binaries and the per-repeat samples do not overlap:
+#
+#     fork,     prefill t/s:   47.43  56.76  65.97
+#     mainline, prefill t/s:   11.51  10.76  10.79
+#
+# The fork's WORST sample is 4.1x mainline's BEST. Nothing about box noise produces that gap.
+#
+# Two things the harness settled for free: the fork's prefill optimum is threads=6 and its decode
+# optimum threads=4, which is exactly what deploy/legal/.env.example ships (RAG_THREADS=4,
+# RAG_THREADS_BATCH=6) -- arrived at independently, on a different day, by a different route.
+#
 #   ZIG=/d/toolchain/zig-x86_64-windows-0.16.0/zig.exe sh native/build_ik_llama.sh
 #
 # TWO GOTCHAS, both cost an hour the first time:
