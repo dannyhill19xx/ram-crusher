@@ -9,7 +9,7 @@ Measured on a 16 GB CPU-only box:
 - **21 GB of KV state held at 1.04 GB resident memory**, beyond physical RAM.
 - Dense decode falls from 53 to 16 tokens per second as context grows (linear, R² = 0.995), which is the wall this project works around.
 
-RAM Crusher is a research prototype and a feasibility study: a quantitative model, hardware measurements, a layered implementation, and a written verdict on what is and is not new. The verdict is in [Status & honesty](#status--honesty). This engine also powers the AI part of [Core CRM](https://github.com/dannyhill19xx/corecrm).
+RAM Crusher is a research prototype and a feasibility study: a quantitative model, hardware measurements, a layered implementation, and a written verdict on what is and is not new. The verdict is in [Status & honesty](#status--honesty).
 
 ## The idea in one picture
 
