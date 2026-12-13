@@ -1,10 +1,15 @@
 # RAM Crusher
 
-**A CPU-primary "LLM Memory OS": answer over a corpus far larger than your RAM/context window, on a cheap GPU-less box, without swapping.**
+**Answer questions over a corpus far larger than your RAM and context window, on a cheap machine with no GPU, without swapping.**
 
-RAM Crusher is a research prototype + feasibility study attacking one problem: making *long, useful* context affordable on commodity hardware, for solo devs and privacy-bound teams — not "faster tokens," but *more useful context per gigabyte*. It was built the scientific way: a quantitative model → hardware measurements → an honest verdict → a layered implementation.
+Measured on a 16 GB CPU-only box:
 
-> **Honest verdict — UPDATED 2026-07-10 (see [docs/POSITIONING-AND-FOCUS.md](docs/POSITIONING-AND-FOCUS.md)):** a skeptical prior-art review found **no novel systems-research wedge** — every ingredient is prior art (Quest/InfLLM selection, InfiniGen prefetch, KVSwap/KVDrive/LMCache offload, llama.cpp mmap reclaim-to-file), and **KVSwap** (arXiv 2511.11907, Nov 2025) independently built essentially the whole architecture. What *is* defensible is the **product/data moat**: a self-hosted **Russian long-context RAG vertical** a competitor can't clone from a paper. Focus is now: **KEEP** the RAG product (`service/`) + the native KV core *rescoped as a fast-follower engine* (gated on one make-or-break >RAM real-model interactive no-swap measurement, which does not yet exist); **SHELVE** swarm, CPU-training, and the JVM SDK. The residency mechanism *is* measured at true >physical-RAM now (21 GB KV @ 1.04 GB RSS, `spike/over_ram_kv.py`) — but that is the *capacity* property, not the unproven *interactive-and-cheap-at->RAM* headline.
+- **A ~227k-token corpus answered correctly through a ~1.8k-token window** (122x), with no swap.
+- **Needle-in-a-haystack retrieval through the engine: 100%.**
+- **21 GB of KV state held at 1.04 GB resident memory**, beyond physical RAM.
+- Dense decode falls from 53 to 16 tokens per second as context grows (linear, R² = 0.995), which is the wall this project works around.
+
+RAM Crusher is a research prototype and a feasibility study: a quantitative model, hardware measurements, a layered implementation, and a written verdict on what is and is not new. The verdict is in [Status & honesty](#status--honesty). This engine also powers the AI part of [Core CRM](https://github.com/dannyhill19xx/corecrm).
 
 ## The idea in one picture
 
@@ -59,6 +64,8 @@ python -m ramcrusher.cli                  # answer a 200k-token corpus through a
 **Progress synthesis:** [PROGRESS.md](PROGRESS.md) — the whole journey with every measured number, honest limits, and the TRL 4→7 roadmap.
 
 ## Status & honesty
+
+> **Honest verdict — UPDATED 2026-07-10 (see [docs/POSITIONING-AND-FOCUS.md](docs/POSITIONING-AND-FOCUS.md)):** a skeptical prior-art review found **no novel systems-research wedge** — every ingredient is prior art (Quest/InfLLM selection, InfiniGen prefetch, KVSwap/KVDrive/LMCache offload, llama.cpp mmap reclaim-to-file), and **KVSwap** (arXiv 2511.11907, Nov 2025) independently built essentially the whole architecture. What *is* defensible is the **product/data moat**: a self-hosted **Russian long-context RAG vertical** a competitor can't clone from a paper. Focus is now: **KEEP** the RAG product (`service/`) + the native KV core *rescoped as a fast-follower engine* (gated on one make-or-break >RAM real-model interactive no-swap measurement, which does not yet exist); **SHELVE** swarm, CPU-training, and the JVM SDK. The residency mechanism *is* measured at true >physical-RAM now (21 GB KV @ 1.04 GB RSS, `spike/over_ram_kv.py`) — but that is the *capacity* property, not the unproven *interactive-and-cheap-at->RAM* headline.
 
 Research prototype (53 tests green). The `calc` model, the `ramcrusher` MVP + query-aware policy [2], and the tiered-offload overlap primitive are built and tested; **v1's KV-page offload over NVMe and the JVM/Panama layer are native-core work not yet done**; v2's hybrid is demonstrated only at toy scale; full-size from-scratch CPU training is out of scope by physics. Numbers come from one modest box — the *shapes* generalize, the *constants* are per-machine.
 
