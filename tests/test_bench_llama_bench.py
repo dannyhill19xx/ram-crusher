@@ -184,3 +184,85 @@ def test_cli_engine_default_is_python_and_rejects_unknown():
         cli.build_parser().parse_args([
             "run", "--suites", "retrieval", "--engine", "cudnn", "--no-wait"
         ])
+
+
+class _FakeCompletedProcess:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+
+def test_warmup_off_flag_picks_no_warmup_when_help_mentions_it(monkeypatch):
+    """Mainline llama-bench --help contains "--no-warmup"; the harness must use that
+    exact long flag. Filed 2026-08-08: hardcoding it worked for mainline but broke on
+    the ik_llama.cpp fork ("invalid parameter for argument: --no-warmup"). The detector
+    is the only correct answer that keeps both binaries reachable from one harness.
+    """
+    monkeypatch.setattr(llama_bench, "_WARMUP_OFF_CACHE", {})
+    monkeypatch.setattr(llama_bench.subprocess, "run",
+        lambda *a, **k: _FakeCompletedProcess(stdout="--no-warmup   skip warmup runs"))
+    assert llama_bench._warmup_off_flag("mainline/llama-bench.exe") == ["--no-warmup"]
+
+
+def test_warmup_off_flag_picks_dash_w_zero_when_no_warmup_missing(monkeypatch):
+    """The ik_llama.cpp fork's --help lists `-w, --warmup <0|1>` but NOT `--no-warmup`.
+    The harness must emit `-w 0` for such binaries or every fork run will exit(1) before
+    a single token is measured — the exact failure seen on 2026-08-08.
+    """
+    monkeypatch.setattr(llama_bench, "_WARMUP_OFF_CACHE", {})
+    monkeypatch.setattr(llama_bench.subprocess, "run",
+        lambda *a, **k: _FakeCompletedProcess(stdout="-w, --warmup <0|1>"))
+    assert llama_bench._warmup_off_flag("fork/llama-bench.exe") == ["-w", "0"]
+
+
+def test_warmup_off_flag_is_cached_per_binary(monkeypatch):
+    """`bench sweep` runs the same binary N times over a grid. Re-probing `--help` on every
+    cell is wasted work AND makes the sweep sensitive to a --help hiccup partway through
+    (a transient failure would silently flip the flag mid-sweep). Cache seals the answer.
+    """
+    monkeypatch.setattr(llama_bench, "_WARMUP_OFF_CACHE", {})
+    calls = {"n": 0}
+    def one_shot(*a, **k):
+        calls["n"] += 1
+        return _FakeCompletedProcess(stdout="--no-warmup")
+    monkeypatch.setattr(llama_bench.subprocess, "run", one_shot)
+    llama_bench._warmup_off_flag("same/binary")
+    llama_bench._warmup_off_flag("same/binary")
+    llama_bench._warmup_off_flag("same/binary")
+    assert calls["n"] == 1
+
+
+def test_warmup_off_flag_falls_back_to_dash_w_zero_when_probe_fails(monkeypatch):
+    """A --help that times out, permission-denies, or otherwise blows up must not crash the
+    whole run_native call. Falling back to `-w 0` keeps the fork reachable (the more likely
+    case for a probe failure — mainline binaries have well-behaved --help). If mainline's
+    --help failed for some reason, the mainline invocation will surface a clean argparse
+    error from the binary itself.
+    """
+    monkeypatch.setattr(llama_bench, "_WARMUP_OFF_CACHE", {})
+    def blow_up(*a, **k):
+        raise OSError("simulated probe failure")
+    monkeypatch.setattr(llama_bench.subprocess, "run", blow_up)
+    assert llama_bench._warmup_off_flag("weird/binary") == ["-w", "0"]
+
+
+def test_run_native_uses_the_probed_warmup_flag(monkeypatch, tmp_path):
+    """End-to-end: the flag chosen by _warmup_off_flag must land in the actual argv the
+    harness runs. Guards against a future refactor that re-hardcodes one convention.
+    """
+    fake_bin = tmp_path / "llama-bench.exe"
+    fake_bin.write_text("")
+    fake_model = tmp_path / "m.gguf"
+    fake_model.write_text("")
+    monkeypatch.setenv("LLAMA_BENCH_BIN", str(fake_bin))
+    monkeypatch.setattr(llama_bench, "_WARMUP_OFF_CACHE", {str(fake_bin): ("-w", "0")})
+    captured = {}
+    def fake_run(cmd, **k):
+        captured["cmd"] = cmd
+        return _FakeCompletedProcess(
+            stdout='[{"n_prompt": 512, "n_gen": 0, "samples_ts": [50.0], "avg_ts": 50.0}]',
+            stderr="",
+        )
+    monkeypatch.setattr(llama_bench.subprocess, "run", fake_run)
+    llama_bench.run_native(str(fake_model), ctx_tokens=512, gen_tokens=32, repeats=1)
+    assert "-w" in captured["cmd"] and "0" in captured["cmd"]
+    assert "--no-warmup" not in captured["cmd"]

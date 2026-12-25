@@ -1,9 +1,21 @@
 name: tests
 
+# `push` is limited to master on purpose. With `branches: ["**"]` alongside `pull_request`, every
+# push to a branch with an open PR ran the whole workflow TWICE on the same commit -- measured at
+# 11 wasted minutes per push (pytest 6+6, wheel 6+5). Branch work is covered by the pull_request
+# event, which additionally tests the merge commit rather than the branch tip, so this is strictly
+# more informative than the push run it replaces. A branch with no PR open gets no CI; that is the
+# one thing given up here, and opening the PR restores it.
 on:
   push:
-    branches: ["**"]
+    branches: [master]
   pull_request:
+
+# Three pushes in ten minutes used to run three full sets to completion. Superseded runs are
+# testing a commit nobody will merge. Not on master: there the per-commit record is the point.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   pytest:
@@ -13,9 +25,73 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install core + service dependencies
+          cache: pip          # this job had none, so it rebuilt every dependency every run
+
+      - name: Install what the tests actually import
         run: |
           pip install -r requirements.txt
-          pip install -r service/requirements.txt
+          # llama-cpp-python is excluded HERE AND ONLY HERE. It has no manylinux wheel, so pip
+          # compiles it from source for ~6 minutes, and this job never imports it: the engine
+          # loads it lazily inside functions and the tests substitute the stream. Measured, not
+          # assumed -- blocking the import at sys.meta_path level still leaves all 572 tests
+          # passing. tests/test_suite_needs_no_model_runtime.py fails if that stops being true.
+          #
+          # "Does this dependency resolve and build" is a real question and is NOT dropped: the
+          # wheel job below installs it for real into a clean venv. It is now answered once,
+          # in the job whose purpose it is, instead of three times.
+          grep -v '^llama-cpp-python' service/requirements.txt > /tmp/req-fast.txt
+          pip install -r /tmp/req-fast.txt
+
       - name: Run test suite
         run: python -m pytest -q
+
+  # tests/test_engine_package.py checks the STAGED tree, which is where the allow-list lives but
+  # not what a customer installs. This builds the actual wheel and installs it into an environment
+  # holding nothing else, so a packaging mistake -- a module left out of `packages`, a dependency
+  # that does not resolve -- fails here instead of on an offline appliance. This is also the only
+  # job that compiles llama-cpp-python, and the reason the job above no longer has to.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # `--out dist` is RELATIVE on purpose. The first run of this job failed here: `build` runs
+      # with cwd=.engine-build while the script's reporting loop ran from the repository root, so a
+      # relative path meant two different directories, the wheel landed in .engine-build/dist/ and
+      # the script returned zero having printed nothing. Keeping the relative form is what keeps
+      # this job exercising the fix; an absolute path would pass either way.
+      - name: Build the engine wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python scripts/build_engine_package.py --out dist
+
+      - name: Install it with nothing else on the path
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install --upgrade pip
+          /tmp/clean/bin/pip install dist/ramcrusher_engine-*.whl
+
+      # Imported from /tmp so the repository checkout cannot satisfy an import the wheel forgot.
+      - name: The packaged engine must import on its own
+        run: |
+          cd /tmp
+          /tmp/clean/bin/python -c "
+          import service.rag, service.config, service.structure, service.llm
+          import service.documents, service.extract, service.review, service.summarize, service.draft
+          import service.app
+          import ramcrusher.budget, ramcrusher.store, ramcrusher.retriever, ramcrusher.policy
+          import calc.ram_crusher_model
+          import llama_cpp
+          print('every module in the delivery contract imports from the installed wheel')
+          print('llama-cpp-python', llama_cpp.__version__, '-- the dependency does resolve and build')
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ramcrusher-engine-wheel
+          path: dist/*.whl
+          retention-days: 30

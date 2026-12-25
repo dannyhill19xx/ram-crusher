@@ -14,12 +14,22 @@ ETL, carrying club vocabulary inside the engine.
 
 An import-direction rule is easy to keep by accident and easy to break by accident. These tests make
 the boundary a build failure instead of a code-review hope.
+
+Since 2026-08-06 the legal application lives in its own repository and consumes the engine as the
+`ramcrusher-engine` wheel. Two of this file's jobs moved with it:
+
+  * WHAT SHIPS is now decided by scripts/build_engine_package.py and asserted against the staged
+    artifact in tests/test_engine_package.py. The old checks here walked the app's source to infer
+    the same thing, which is a weaker way to ask the same question -- the artifact is what a
+    customer receives.
+  * WHETHER THE APP OVERREACHES can no longer be checked from here at all; its source is elsewhere.
+
+What is left is the direction of imports, the vocabulary rule, and one new obligation created by
+the split: the engine must keep exporting the API that separate repository imports.
 """
 import ast
 import re
 from pathlib import Path
-
-import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 ENGINE = REPO / "service"
@@ -69,16 +79,21 @@ def test_research_core_imports_neither_engine_nor_tenants():
 
 
 def test_tenants_do_not_import_each_other():
-    """Two customers' adapters must stay independent, or delivering one leaks the other."""
-    for adapter in ("atlanty", "legal"):
-        root = REPO / "integrations" / adapter
-        if not root.exists():
-            continue
-        other = "legal" if adapter == "atlanty" else "atlanty"
-        for path in _py_files(root):
-            src = path.read_text(encoding="utf-8")
-            assert f"integrations.{other}" not in src, \
-                f"{path.relative_to(REPO)} reaches into the other tenant"
+    """Two customers' adapters must stay independent, or delivering one leaks the other.
+
+    Only `atlanty` remains here since the legal application moved to its own repository, so this
+    passes vacuously today. Kept deliberately: the next tenant adapter is the moment it matters,
+    and a rule that has to be remembered at that moment is a rule that will not be.
+    """
+    adapters = sorted(p.name for p in (REPO / "integrations").iterdir()
+                      if p.is_dir() and not p.name.startswith("__"))
+    for adapter in adapters:
+        for other in adapters:
+            if other == adapter:
+                continue
+            for path in _py_files(REPO / "integrations" / adapter):
+                assert f"integrations.{other}" not in path.read_text(encoding="utf-8"), \
+                    f"{path.relative_to(REPO)} reaches into the other tenant"
 
 
 # --------------------------------------------------------------------- vocabulary leaks
@@ -142,57 +157,9 @@ def test_engine_default_labels_context_without_naming_anyone():
 
 
 # --------------------------------------------------------------------- delivery surface
-
-LEGAL_API = {"RagConfig", "make_stream_fn", "build_index", "retrieve_and_pack", "search_clauses",
-             "clause_numbers_in", "make_token_counter", "clause_bodies"}
-
-
-def test_the_legal_app_uses_a_small_frozen_engine_api():
-    """The delivery contract. A compiled/withheld engine is only practical if the app depends on a
-    handful of documented symbols; measured on 2026-07-31 it was exactly four plus the legal-only
-    modules that belong in the app itself. `search_clauses` joined deliberately on 2026-08-01 (spec
-    §5, docs/superpowers/specs/2026-08-01-legal-precedent-search-design.md): the search-first home
-    screen needs the part-level hits `retrieve_and_pack` does not expose (it packs prompt text under
-    a budget; a human reading results needs doc_id/page/clause_nums, unpacked). `clause_numbers_in`
-    joined the same day (task 9, the /legal/doc citation-following view): the document view renders
-    the SAME per-part citation format the search hit already used (`format_citation` takes
-    `clause_nums`), and re-deriving clause numbers with new, app-local regex would both duplicate
-    service/structure.py's sentence-boundary logic and risk drifting from the search page's
-    numbering for identical text. `make_token_counter` joined on 2026-08-02: without the MODEL'S
-    OWN tokenizer the app cannot tell a summary that finished from one that ran out of budget, and
-    it showed a sentence ending mid-word ("...с согласия Заказчика. 8. Зак") as a complete summary.
-    Counting with anything but the model's own vocabulary would be a guess, and a guess is what
-    this symbol exists to avoid. `clause_bodies` joined on 2026-08-03 for the same reason one step
-    further on: the app must VERIFY a clause a model cites against that clause's own text, and the
-    mapping from number to text is a property of the document, which lives in the engine. Deriving
-    it app-side would duplicate service/structure.py's sentence-boundary rule and let the renderer
-    recognise a citation the splitter would not. If this set grows again, the boundary is eroding and shipping the
-    engine as an opaque artifact gets harder — update deliberately, not by drift."""
-    legal = REPO / "integrations" / "legal"
-    if not legal.exists():
-        pytest.skip("legal app not present")
-    used = set()
-    for path in _py_files(legal):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("service."):
-                used.update(a.name for a in node.names)
-    # Legal-only modules still living in service/ are a known, tracked debt: they move INTO the app.
-    legal_only = {"extract", "extract_fields", "review_document", "draft_from_template",
-                  "map_reduce_summarize", "ingest_document", "pages_to_docs",
-                  "resolve_budget_unit", "Streamer"}
-    unexpected = used - LEGAL_API - legal_only
-    assert not unexpected, (
-        f"the legal app reaches into new engine internals: {sorted(unexpected)}. "
-        f"Either add it to the documented API or keep it inside the app.")
-
-
-def test_research_core_is_not_needed_to_run_the_legal_app():
-    """Why the crown jewels never enter the customer's box: the app does not reference them."""
-    legal = REPO / "integrations" / "legal"
-    if not legal.exists():
-        pytest.skip("legal app not present")
-    for path in _py_files(legal):
-        imported = _imported_top_levels(path)
-        assert not (imported & {"ramcrusher", "calc"}), \
-            f"{path.relative_to(REPO)} pulls the research core into a customer delivery"
+#
+# Moved to tests/test_engine_api_contract.py on 2026-08-06. The 15 symbols the application imports
+# were checked here with `hasattr`, which answers "does the name exist" and nothing else -- a
+# parameter reordered or made required passes it and breaks the consumer. The contract file freezes
+# the call shape per symbol, and .github/workflows/engine-contract.yml runs the application's own
+# tests against a freshly built wheel for the half a signature cannot express.
